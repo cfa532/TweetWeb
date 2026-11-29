@@ -30,6 +30,7 @@ const LOGIN_USER_STORAGE_KEY = "user"
 const TOGGLE_MUTATION_TIMEOUT_MS = 60_000
 const SAVED_TWEET_MUTATION_TIMEOUT_MS = 120_000
 const UPDATE_FOLLOWING_TWEETS_TIMEOUT_MS = 30_000
+const RESYNC_USER_TIMEOUT_MS = 60_000
 const UPDATE_TWEET_TIMEOUT_MS = 30_000
 const MIGRATION_TIMEOUT_MS = 60_000
 // `register` is the heaviest entry the app calls: creating an account costs two MMCreate
@@ -2953,6 +2954,8 @@ export const useTweetStore = defineStore('tweetStore', {
                 currentUser.storageFormat,
                 resyncParams,
             )
+            // Profile recovery pulls the user and its tweets before returning.
+            resyncClient.timeout = RESYNC_USER_TIMEOUT_MS
             const rawResponse = await resyncClient.RunMApp("resync_user", resyncParams)
 
             // A failed synchronization is an operation error, not proof that
