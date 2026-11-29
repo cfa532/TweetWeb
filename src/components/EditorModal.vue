@@ -9,6 +9,7 @@ import { uploadVideo, getVideoAspectRatio, getImageAspectRatio, getMediaType, is
 import { attachmentReferenceId, MEDIA_TYPES, isVideoType, isImageType } from '@/lib'
 import { requireLoginForWritableAction } from '@/lib/authNavigation'
 import { UserAvatar } from '@/components'
+import EmbeddedTweetDialog from './EmbeddedTweetDialog.vue'
 
 interface HTMLInputEvent extends Event {
   target: HTMLInputElement & EventTarget
@@ -58,6 +59,13 @@ const author = computed(() =>
 const mmFiles = ref<MimeiFileType[]>([]);
 const showCidModal = ref(false);
 const isEditing = computed(() => !!props.editTweet)
+const canEmbedTweet = computed(() => isEditing.value || !tweetId.value)
+const embeddedTweet = ref<Tweet | null>(null)
+const showEmbedDialog = ref(false)
+const embedChanged = computed(() =>
+  (embeddedTweet.value?.mid ?? '') !== (props.editTweet?.originalTweetId ?? '')
+  || (embeddedTweet.value?.authorId ?? '') !== (props.editTweet?.originalTweet?.authorId ?? props.editTweet?.originalAuthorId ?? '')
+)
 
 async function resolveEditAuthor(): Promise<User> {
   const loginUser = tweetStore.loginUser
@@ -93,6 +101,7 @@ const hasDraftContent = computed(() => {
     || hasText(txtConent.value)
     || filesUpload.value.length > 0
     || mmFiles.value.length > 0
+    || embeddedTweet.value !== null
 })
 
 const MAX_UPLOAD_SIZE = 4 * 1024 * 1024 * 1024; // 4GB
@@ -180,6 +189,12 @@ onMounted(async () => {
     mmFiles.value = [...(props.editTweet.attachments || [])]
     downloadable.value = props.editTweet.downloadable ?? true
     isPrivate.value = props.editTweet.isPrivate ?? false
+    embeddedTweet.value = props.editTweet.originalTweet ?? (props.editTweet.originalTweetId ? {
+      mid: props.editTweet.originalTweetId,
+      authorId: props.editTweet.originalAuthorId ?? '',
+      author: null as unknown as User,
+      timestamp: 0,
+    } : null)
     // Most tweet surfaces already provide the author object. If they do not,
     // resolve it without delaying editor initialization; submit will retry and
     // surface an error if the target author remains unavailable.
@@ -413,7 +428,10 @@ async function onSubmit() {
         content,
         props.editTweet.authorId,
         attachmentReferences,
-        { title, downloadable: downloadable.value, isPrivate: isPrivate.value },
+        {
+          title, downloadable: downloadable.value, isPrivate: isPrivate.value,
+          ...(embedChanged.value ? { embeddedTweet: embeddedTweet.value } : {}),
+        },
       )
       if (!result) {
         throw new Error(t('errors.updateNoResponse'))
@@ -423,6 +441,12 @@ async function onSubmit() {
       props.editTweet.attachments = displayAttachments(attachmentReferences)
       props.editTweet.downloadable = downloadable.value
       props.editTweet.isPrivate = isPrivate.value
+      if (embedChanged.value) {
+        props.editTweet.originalTweetId = embeddedTweet.value?.mid
+        props.editTweet.originalAuthorId = embeddedTweet.value?.authorId
+        props.editTweet.originalTweet = embeddedTweet.value
+        if (!embeddedTweet.value) props.editTweet.parentTweetId = undefined
+      }
       useAlertStore().success(t('tweet.updateSuccess'))
       emit('uploaded', result)
       emit('hide')
@@ -439,10 +463,14 @@ async function onSubmit() {
       downloadable: downloadable.value,
       clientRequestId: submitRequestId.value,
       timestamp: Date.now(),
+      ...(canEmbedTweet.value && embeddedTweet.value ? {
+        originalTweetId: embeddedTweet.value.mid,
+        originalAuthorId: embeddedTweet.value.authorId,
+      } : {}),
     }
 
     const targetTweetId = tweetId.value as MimeiId
-    const result = await tweetStore.uploadTweet(tweet, targetTweetId)
+    const result = await tweetStore.uploadTweet(tweet, targetTweetId, embeddedTweet.value ?? undefined)
     if (!result) {
       throw new Error(t('errors.tweetNoResponse'))
     }
@@ -455,6 +483,7 @@ async function onSubmit() {
     tweetTitle.value = null
     filesUpload.value = []
     mmFiles.value = []
+    embeddedTweet.value = null
 
     // Fetch parent tweet once — used for both quote tweet and navigation
     let parentTweet = null
@@ -760,6 +789,9 @@ function handleDragEnd() {
 
 <template>
   <CidModal :isVisible="showCidModal" @save="handleCids" @cancel="cancelCidsModal" />
+  <EmbeddedTweetDialog v-if="showEmbedDialog" :tweet="embeddedTweet" :edited-tweet-id="editTweet?.mid"
+    @save="(selected) => { embeddedTweet = selected; showEmbedDialog = false }"
+    @cancel="showEmbedDialog = false" />
 
   <div style='background-color:aliceblue;'>
       <div class='editor-header'>
@@ -782,6 +814,16 @@ function handleDragEnd() {
             <p>{{ $t('editor.dropHere') }}</p>
           </div>
         </div>
+        <section v-if="canEmbedTweet && embeddedTweet" class="embedded-tweet-preview" :aria-label="$t('editor.embeddedTweet')">
+          <div class="embedded-tweet-summary">
+            <strong>{{ embeddedTweet.author?.name || embeddedTweet.author?.username || embeddedTweet.authorId }}</strong>
+            <span>{{ embeddedTweet.title || embeddedTweet.content?.slice(0, 4096).replace(/<[^>]*>/g, '').slice(0, 240) || embeddedTweet.mid }}</span>
+          </div>
+          <button type="button" class="cancel-btn" :disabled="loading || !!editTweet?.quotedCommentAuthorId" @click="embeddedTweet = null"
+            :aria-label="$t('editor.removeEmbed')" :title="$t(editTweet?.quotedCommentAuthorId ? 'editor.forwardedCommentEmbed' : 'editor.removeEmbed')">
+            <font-awesome-icon icon="xmark" />
+          </button>
+        </section>
         <form @submit.prevent='onSubmit' enctype='multipart/form-data' class='form-container'>
           <input ref='selectFiles' @change='onSelect' type='file' hidden multiple />
           <div class='editor-toolbar'>
@@ -803,6 +845,29 @@ function handleDragEnd() {
                 :aria-label="$t('editor.link')"
               >
                 <font-awesome-icon icon="link" />
+              </button>
+              <button
+                v-if="canEmbedTweet"
+                class="toolbar-icon-button"
+                type="button"
+                :disabled="loading || !!editTweet?.quotedCommentAuthorId"
+                @click="showEmbedDialog = true"
+                :title="$t(editTweet?.quotedCommentAuthorId ? 'editor.forwardedCommentEmbed' : 'editor.embedTweet')"
+                :aria-label="$t('editor.embedTweet')"
+              >
+                <span class="embed-card-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                    <path d="M3 9h18" />
+                  </svg>
+                  <span class="embed-plus-badge">
+                    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8"
+                      stroke-linecap="round">
+                      <path d="M6 2v8M2 6h8" />
+                    </svg>
+                  </span>
+                </span>
               </button>
               <button
                 class='toolbar-icon-button toolbar-options-button'
@@ -978,7 +1043,7 @@ function handleDragEnd() {
 
 .editor-toolbar {
   display: grid;
-  grid-template-columns: 130px minmax(0, 1fr) 104px;
+  grid-template-columns: max-content minmax(0, 1fr) 104px;
   align-items: center;
   column-gap: 12px;
   row-gap: 8px;
@@ -1072,6 +1137,31 @@ function handleDragEnd() {
   font-size: 16px;
 }
 
+.embed-card-icon {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  width: 21px;
+  height: 20px;
+  background: inherit;
+}
+
+.embed-card-icon > svg {
+  width: 21px;
+  height: 21px;
+}
+
+.embed-plus-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -1px;
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: inherit;
+}
+
 .toolbar-link-button {
   width: 38px;
   padding: 0;
@@ -1100,7 +1190,7 @@ function handleDragEnd() {
 
 @media (max-width: 760px) {
   .editor-toolbar {
-    grid-template-columns: 130px minmax(0, 1fr) 104px;
+    grid-template-columns: max-content minmax(0, 1fr) 104px;
     align-items: start;
   }
 
@@ -1115,6 +1205,7 @@ function handleDragEnd() {
   }
 
   .toolbar-files {
+    flex-wrap: wrap;
     grid-column: 1;
     grid-row: 1;
   }
@@ -1129,5 +1220,24 @@ function handleDragEnd() {
     grid-row: 2;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.embedded-tweet-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 8px 8px;
+  padding: 10px;
+  border: 1px solid #c5ced8;
+  border-radius: 8px;
+  background: #e8f4f4;
+}
+.embedded-tweet-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.embedded-tweet-summary span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-line;
 }
 </style>

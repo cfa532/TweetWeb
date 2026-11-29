@@ -64,6 +64,7 @@ type BackendStorageCapabilities = {
     commentDelegation: boolean
     engagementDelegation: boolean
     independentSavedTweetWrites: boolean
+    tweetEmbedEditing: boolean
     checkedAt: number
 }
 
@@ -715,6 +716,7 @@ export const useTweetStore = defineStore('tweetStore', {
                     commentDelegation: reply.commentDelegation === true,
                     engagementDelegation: reply.engagementDelegation === true,
                     independentSavedTweetWrites: reply.independentSavedTweetWrites === true,
+                    tweetEmbedEditing: reply.tweetEmbedEditing === true,
                     checkedAt: Date.now(),
                 }
                 storageCapabilitiesCache.set(key, result)
@@ -5043,7 +5045,7 @@ export const useTweetStore = defineStore('tweetStore', {
             content: string,
             authorId?: MimeiId,
             attachments?: MimeiFileType[],
-            options?: { title?: string; downloadable?: boolean; isPrivate?: boolean },
+            options?: { title?: string; downloadable?: boolean; isPrivate?: boolean; embeddedTweet?: Tweet | null },
         ) {
             const loginUser = this.loginUser
             if (!loginUser) {
@@ -5076,6 +5078,13 @@ export const useTweetStore = defineStore('tweetStore', {
 
                 const authorIp = await this.resolveWritableHostIp(targetAuthor)
                 const writableIp = delegated ? await this.resolveWritableHostIp(loginUser) : authorIp
+                if (options?.embeddedTweet !== undefined) {
+                    const authorCapabilities = await this.storageCapabilities(authorIp)
+                    const callerCapabilities = delegated ? await this.storageCapabilities(writableIp) : authorCapabilities
+                    if (!authorCapabilities.tweetEmbedEditing || !callerCapabilities.tweetEmbedEditing) {
+                        throw new Error(i18n.global.t('editor.embedEditingUnavailable'))
+                    }
+                }
                 const entry = delegated ? "admin_mutate_tweet" : "update_tweet"
                 const client = createPooledClient(writableIp, this.lapi.connectionPool)
                 client.timeout = UPDATE_TWEET_TIMEOUT_MS
@@ -5108,6 +5117,10 @@ export const useTweetStore = defineStore('tweetStore', {
                 }
                 if (options?.isPrivate !== undefined) {
                     request.isPrivate = options.isPrivate
+                }
+                if (options?.embeddedTweet !== undefined) {
+                    request.originalTweetId = options.embeddedTweet?.mid ?? ''
+                    request.originalAuthorId = options.embeddedTweet?.authorId ?? ''
                 }
                 const ret = await this.runWrite(client, writableIp, entry, request)
                 console.log('[updateTweet] Response', { entry, tweetId, ret })
@@ -5145,6 +5158,14 @@ export const useTweetStore = defineStore('tweetStore', {
                     }
                     if (options?.isPrivate !== undefined) {
                         cachedTweet.isPrivate = options.isPrivate
+                    }
+                    if (options?.embeddedTweet !== undefined) {
+                        cachedTweet.originalTweetId = options.embeddedTweet?.mid
+                        cachedTweet.originalAuthorId = options.embeddedTweet?.authorId
+                        cachedTweet.originalTweet = options.embeddedTweet
+                        // A legacy quote's parent records where its body was
+                        // commented; removing the quote must not turn it into a comment.
+                        if (!options.embeddedTweet) cachedTweet.parentTweetId = undefined
                     }
                 }
                 // Rows mounted later read sessionStorage before the network.

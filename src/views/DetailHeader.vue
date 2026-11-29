@@ -21,6 +21,7 @@ const props = defineProps({
   editTweet: { type: Object as PropType<Tweet>, required: false },
   parentTweet: { type: Object as PropType<Tweet>, required: false },
   isComment: { type: Boolean, required: false, default: false },
+  afterEdit: { type: Function as PropType<() => void | Promise<void>>, required: false },
   afterDelete: { type: Function as PropType<() => void | Promise<void>>, required: false }
 });
 
@@ -288,6 +289,7 @@ watch(
         <!-- share-url-style is left at its 'deeplink' default so the detail corner
              menu shares the same link as the feed corner menu. -->
         <CornerMenu :tweet='tweet' :edit-tweet='editTweet' :parent-tweet='parentTweet' :is-comment='isComment'
+          :after-edit='afterEdit'
           :after-delete='afterDelete' />
       </div>
     </div>

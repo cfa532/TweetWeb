@@ -37,6 +37,7 @@ const props = defineProps({
     editTweet: {type: Object as PropType<Tweet>, required: false}, // For retweets: the original tweet to edit (has content); tweet is the wrapper (used for delete)
     parentTweet: {type: Object as PropType<Tweet>, required: false},
     isComment: {type: Boolean, required: false, default: false},
+    afterEdit: { type: Function as PropType<() => void | Promise<void>>, required: false },
     // Every corner menu shares the 'deeplink' style. 'providerIp' is kept for a
     // DNS-free link — see tweetProviderShareUrl in lib.ts for its composition.
     shareUrlStyle: {
@@ -410,6 +411,7 @@ async function confirmDeleteItem() {
         <EditorModal
             v-if="attachmentEditTweet"
             :edit-tweet="attachmentEditTweet"
+            @uploaded="props.afterEdit?.()"
             @hide="closeAttachmentEditor"
         />
     </div>

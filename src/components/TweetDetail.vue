@@ -354,6 +354,15 @@ async function loadDetail(options: { forceRouteRefresh?: boolean } = {}) {
         tweet.value = fetchedTweet
         loadError.value = false
         await showTweet(myGeneration)
+        if (myGeneration === loadGeneration && reloadRecoveryTweetId === tweetId.value) {
+            // Recovery belongs to the document reload, not a later editor save.
+            void resyncDetailTweets().then(() => {
+                if (myGeneration !== loadGeneration || !commentOwner.value) return
+                return refreshCommentsAndNotify(commentOwner.value)
+            }).catch(error => {
+                console.warn('[TweetDetail] Reload recovery failed:', error)
+            })
+        }
     } catch (error) {
         if (myGeneration !== loadGeneration) return
         console.error('[TweetDetail] Error loading tweet detail:', error)
@@ -403,6 +412,9 @@ async function loadDetailComments(owner: Tweet, myGeneration: number) {
 
 async function showTweet(myGeneration: number) {
     const parent = tweet.value as Tweet
+    originTweet.value = parent.originalTweet ?? null
+    forwardedCommentParent.value = null
+    isRetweet.value = false
     document.title = formattedTitle.value
     isLoading.value = false
     const isPureRetweet = !!parent.originalTweetId && !tweetHasOwnBody(parent)
@@ -416,6 +428,7 @@ async function showTweet(myGeneration: number) {
         try {
             const original = await loadOriginalTweet(parent, myGeneration)
             if (myGeneration !== loadGeneration) return
+            parent.originalTweet = original
             originTweet.value = original
             if (isPureRetweet && original) {
                 isRetweet.value = true
@@ -435,16 +448,13 @@ async function showTweet(myGeneration: number) {
             if (myGeneration === loadGeneration) isOriginalTweetLoading.value = false
         }
     }
-    if (myGeneration !== loadGeneration) return
-    if (reloadRecoveryTweetId === tweetId.value) {
-        // Like iOS pull-to-refresh, read the comments brought in by the sync.
-        void resyncDetailTweets().then(() => {
-            if (myGeneration !== loadGeneration || !commentOwner.value) return
-            return refreshCommentsAndNotify(commentOwner.value)
-        }).catch(error => {
-            console.warn('[TweetDetail] Reload recovery failed:', error)
-        })
-    }
+}
+
+function showEditedTweet() {
+    // A saved edit supersedes in-flight reads of the old body and comment owner.
+    stopCommentRefreshLoop()
+    isLoadingMoreComments.value = false
+    return showTweet(++loadGeneration)
 }
 
 const MAX_TITLE_LENGTH = 40
@@ -990,12 +1000,12 @@ function retryLoad() {
                 :author="originTweet.quotedCommentAuthorId ? null : (originTweet.author ?? null)"
                 :author-id="originTweet.quotedCommentAuthorId || tweet.originalAuthorId" :timestamp="tweet.timestamp"
                 :exclude-tweet-id="originTweet.mid"
-                :tweet="tweet" :edit-tweet="originTweet" :after-delete="leaveDeletedTweet">
+                :tweet="tweet" :edit-tweet="originTweet" :after-delete="leaveDeletedTweet" :after-edit="showEditedTweet">
             </DetailHeader>
             <DetailHeader class="w-100" v-else :author="tweet.quotedCommentAuthorId ? null : (tweet.author ?? null)"
                 :author-id="tweet.quotedCommentAuthorId || tweet.authorId" :timestamp="tweet.timestamp"
                 :exclude-tweet-id="tweet.mid" :is-comment="isFromComment"
-                :tweet="isShowingTweetPlaceholder ? undefined : tweet" :after-delete="leaveDeletedTweet">
+                :tweet="isShowingTweetPlaceholder ? undefined : tweet" :after-delete="leaveDeletedTweet" :after-edit="showEditedTweet">
             </DetailHeader>
         </div>
         

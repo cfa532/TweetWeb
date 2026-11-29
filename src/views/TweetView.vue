@@ -26,10 +26,13 @@ const props = defineProps({
   maxContentLines: { type: Number, required: false },
 });
 
-const originalTweet = ref<Tweet | null>();
 const forwardedCommentParent = ref<Tweet | null>();
-const isRetweet = ref(false);
 const currentTweet = ref(props.tweet);
+// Derive the card from the current object so an editor's embed changes appear
+// immediately, including transitions between ordinary tweets and pure retweets.
+const originalTweet = computed(() => currentTweet.value.savedParentTweet ?? currentTweet.value.originalTweet);
+const isRetweet = computed(() => !currentTweet.value.savedParentTweet
+  && !!currentTweet.value.originalTweetId && !!originalTweet.value && !tweetHasOwnBody(currentTweet.value));
 
 // Feed scheduling is keyed by the rendered row (the retweet wrapper), while
 // the content passed to MediaView can be the original tweet. Keep registration
@@ -43,37 +46,36 @@ function tweetHasOwnBody(tweet: Tweet | null | undefined): boolean {
   return Array.isArray(tweet.attachments) && tweet.attachments.length > 0;
 }
 
-onMounted(async () => {
-  if (currentTweet.value.savedParentTweet) {
-    originalTweet.value = currentTweet.value.savedParentTweet;
-  } else if (currentTweet.value.originalTweetId) {
-    // Use already-loaded originalTweet (e.g. from pinned tweet cache) if available,
-    // otherwise fetch it from the store/network
-    originalTweet.value = currentTweet.value.originalTweet
-      || await tweetStore.fetchTweet(
-        currentTweet.value.originalTweetId,
+watch(() => currentTweet.value.originalTweetId, async (id, _previous, onCleanup) => {
+  let active = true;
+  onCleanup(() => { active = false; });
+  if (id && !currentTweet.value.savedParentTweet && !currentTweet.value.originalTweet) {
+    const original = await tweetStore.fetchTweet(
+        id,
         currentTweet.value.originalAuthorId,
-        false,
-        false,
-        false,
-        false,
+        false, false, false, false,
         { provider: currentTweet.value.provider }
       ).catch(() => null);
+    if (active) currentTweet.value.originalTweet = original;
+  }
+}, { immediate: true });
 
-    // Detail navigation must carry the embed already displayed in this row.
-    currentTweet.value.originalTweet = originalTweet.value;
-
-    if (originalTweet.value && !tweetHasOwnBody(currentTweet.value)) {
-      isRetweet.value = true;
-      const original = originalTweet.value;
-      if (!props.isQuoted && original.quotedCommentAuthorId && original.originalTweetId) {
-        forwardedCommentParent.value = original.originalTweet
-          || await tweetStore.fetchTweet(original.originalTweetId, original.originalAuthorId).catch(() => null);
-        original.originalTweet = forwardedCommentParent.value;
-      }
+watch(() => isRetweet.value && !props.isQuoted && originalTweet.value?.quotedCommentAuthorId
+  ? originalTweet.value : null, async (original, _previous, onCleanup) => {
+  let active = true;
+  onCleanup(() => { active = false; });
+  forwardedCommentParent.value = null;
+  if (original?.originalTweetId) {
+    const parent = original.originalTweet
+      || await tweetStore.fetchTweet(
+        original.originalTweetId, original.originalAuthorId
+      ).catch(() => null);
+    if (active) {
+      forwardedCommentParent.value = parent;
+      original.originalTweet = parent;
     }
   }
-});
+}, { immediate: true });
 
 const quotedTweet = computed(() => isRetweet.value ? forwardedCommentParent.value : originalTweet.value);
 const showQuote = computed(() => !props.isQuoted && (isRetweet.value
@@ -104,7 +106,7 @@ const displayedTweet = computed(() => {
 
 function applyActionUpdate(updatedTweet: Tweet) {
   if (isRetweet.value && originalTweet.value) {
-    originalTweet.value = updatedTweet;
+    currentTweet.value.originalTweet = updatedTweet;
     return;
   }
   currentTweet.value = updatedTweet;
