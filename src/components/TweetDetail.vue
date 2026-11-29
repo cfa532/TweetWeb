@@ -1036,7 +1036,7 @@ function retryLoad() {
                 </div>
             </div>
             <blockquote v-if="forwardedCommentParent" class="quoted-tweet">
-                <TweetView :tweet="forwardedCommentParent" :is-quoted="true"
+                <TweetView :key="forwardedCommentParent.mid" :tweet="forwardedCommentParent" :is-quoted="true"
                     :max-content-lines="TWEET_LIST_CONTENT_MAX_LINES" />
             </blockquote>
             <TweetActionBar :tweet="originTweet" @updated="(t) => originTweet = t" />
@@ -1081,10 +1081,11 @@ function retryLoad() {
                     </div>
                 </div>
 
-                <!-- quoted tweet -->
+                <!-- TweetView owns local tweet state; remount when navigation changes the embed. -->
                 <blockquote v-if="!isRetweet && tweet.originalTweetId" class="quoted-tweet">
                     <TweetView
                         v-if="originTweet"
+                        :key="originTweet.mid"
                         :tweet="originTweet"
                         :is-quoted="true"
                         :max-content-lines="TWEET_LIST_CONTENT_MAX_LINES"
@@ -1158,10 +1159,8 @@ function retryLoad() {
 </template>
 
 <style scoped>
-/* Indented past the avatar column so the embedded tweet does
-   not read as one of the comments listed below it. */
 .quoted-tweet {
-    margin: 8px 0 8px 52px;
+    margin: 8px 0;
     border: 1px solid #c5ced8;
     border-radius: 8px;
     overflow: hidden;
@@ -1184,6 +1183,8 @@ function retryLoad() {
     height: 1px;
 }
 .comment-list.has-comments {
+    border-top: 1px solid #c5ced8;
+    padding-top: 8px;
     margin-bottom: 1rem;
 }
 
