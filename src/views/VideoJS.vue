@@ -151,7 +151,6 @@ const videoWrapperStyle = computed(() => {
 });
 
 const timeRemainingText = ref('0:00');
-const VIDEO_MUTED_STORAGE_KEY = 'feedVideoMuted';
 const {
   isFeedVideoMuted,
   setFeedVideoMuted,
@@ -272,25 +271,13 @@ function reportPrimaryHealth(healthy: boolean) {
   setPrimaryVideoHealthy(el, healthy);
 }
 
+// Only the feed shares a mute preference across videos. Detail view and the
+// media viewer always open with audio on, so their mute toggles aren't persisted.
 function syncMutedState() {
   if (!video.value) return;
   isMuted.value = video.value.muted;
-  try {
-    if (isInTweetList.value) {
-      setFeedVideoMuted(isMuted.value);
-    } else {
-      localStorage.setItem(VIDEO_MUTED_STORAGE_KEY, isMuted.value ? '1' : '0');
-    }
-  } catch {}
-}
-
-function getInitialMutedState(): boolean {
-  try {
-    const persisted = localStorage.getItem(VIDEO_MUTED_STORAGE_KEY);
-    if (persisted === null) return true; // Default to muted
-    return persisted === '1';
-  } catch {
-    return true;
+  if (isInTweetList.value) {
+    setFeedVideoMuted(isMuted.value);
   }
 }
 
@@ -599,7 +586,7 @@ onMounted(() => {
         if (isInTweetList.value) {
           applyCurrentFeedMutedState();
         } else {
-          video.value.muted = getInitialMutedState();
+          video.value.muted = false;
         }
         syncMutedState();
         // If browser restored metadata/frame from cache before listeners were
