@@ -6,7 +6,6 @@ import { useI18n } from 'vue-i18n';
 import { useTweetStore } from '@/stores';
 import { AppHeader } from '@/views';
 import { LoadingSpinner, PageLayout, TweetList, UserAvatar } from '@/components';
-import { isWeChatBrowser } from '@/lib';
 import { useScrollRestore } from '@/composables/useScrollRestore';
 import { useFeedPendingCount } from '@/composables/useFeedPendingCount';
 import { consumeMainFeedOpening, startFeedPolling } from '@/composables/useFeedPolling';
@@ -241,28 +240,15 @@ onMounted(async () => {
     // Only load tweets if we don't have any yet or if this is a fresh session
     const shouldLoad = tweetStore.tweets.length === 0 || initialLoad.value;
 
-    if (sessionStorage['isBot'] != 'No' && isWeChatBrowser()) {
-        if (confirm(t('botVerification'))) {
-            sessionStorage['isBot'] = 'No'
-            if (shouldLoad) {
-                await loadTweetsWithMinimum()
-            } else {
-                appendNewToDisplayed();
-            }
-        } else {
-            history.go(-1)
-            return
-        }
+    // Load directly. The former WeChat-only confirmation blocked the feed
+    // behind a modal; non-WeChat browsers already used this path.
+    if (sessionStorage['isBot'] != 'No') {
+        sessionStorage['isBot'] = 'No'
+    }
+    if (shouldLoad) {
+        await loadTweetsWithMinimum()
     } else {
-        // For non-WeChat browsers, automatically pass verification
-        if (sessionStorage['isBot'] != 'No') {
-            sessionStorage['isBot'] = 'No'
-        }
-        if (shouldLoad) {
-            await loadTweetsWithMinimum()
-        } else {
-            appendNewToDisplayed();
-        }
+        appendNewToDisplayed();
     }
     await restoreAfterLoad();
     await consumeShowNewQuery();

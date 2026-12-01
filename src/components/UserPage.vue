@@ -6,7 +6,7 @@ import { useTweetStore } from '@/stores';
 import { useRoute, useRouter, onBeforeRouteUpdate } from 'vue-router';
 import { LOAD_TIMEOUT_MS } from '@/constants';
 import { AppHeader } from '@/views';
-import { isBrowserReload, isCommentTweet, isWeChatBrowser, shouldResyncUser } from '@/lib';
+import { isBrowserReload, isCommentTweet, shouldResyncUser } from '@/lib';
 import { LoadingSpinner, PageLayout, TweetList } from '@/components';
 import { useScrollRestore } from '@/composables/useScrollRestore';
 import { startFeedPolling } from '@/composables/useFeedPolling';
@@ -164,20 +164,12 @@ onUnmounted(() => {
 });
 
 async function initialLoadTweets(authorId: MimeiId) {
-    if (sessionStorage['isBot'] !== 'No' && isWeChatBrowser()) {
-        if (confirm(t('botVerification'))) {
-            sessionStorage['isBot'] = 'No';
-            await loadTweetsWithMinimum(authorId);
-        } else {
-            history.go(-1);
-        }
-    } else {
-        // For non-WeChat browsers, automatically pass verification
-        if (sessionStorage['isBot'] !== 'No') {
-            sessionStorage['isBot'] = 'No';
-        }
-        await loadTweetsWithMinimum(authorId);
+    // Load directly. The former WeChat-only confirmation blocked profiles
+    // behind a modal; non-WeChat browsers already used this path.
+    if (sessionStorage['isBot'] !== 'No') {
+        sessionStorage['isBot'] = 'No';
     }
+    await loadTweetsWithMinimum(authorId);
 }
 
 async function loadPinnedTweetsForUser(authorId: MimeiId) {

@@ -175,20 +175,12 @@ onMounted(async () => {
         return
     }
 
-    if (sessionStorage["isBot"] != "No" && isWeChatBrowser()) {
-        if (confirm(t('download.openInDefaultBrowser'))) {
-            sessionStorage["isBot"] = "No"
-            loadDetail()
-        } else {
-            history.go(-1)
-        }
-    } else {
-        // For non-WeChat browsers, automatically pass verification
-        if (sessionStorage["isBot"] != "No") {
-            sessionStorage["isBot"] = "No"
-        }
-        loadDetail()
+    // WeChat browser: load directly. The former open-in-default-browser
+    // confirmation blocked the shared tweet behind a modal.
+    if (sessionStorage["isBot"] != "No") {
+        sessionStorage["isBot"] = "No"
     }
+    loadDetail()
 
     // Show download button after 2 seconds, hide it again 30 seconds later
     setTimeout(() => {
