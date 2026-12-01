@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n';
 import { useAlertStore, useTweetStore } from '@/stores';
 import { requireLoginForWritableAction } from '@/lib/authNavigation';
 import { copyTextToClipboard, tweetShareUrl } from '@/lib';
+import { APP_LINK_ORIGIN } from '@/constants';
 
 const router = useRouter();
 const route = useRoute();
@@ -153,7 +154,7 @@ function onShare() {
 }
 
 async function copyLink() {
-  await copyTextToClipboard(tweetShareUrl(props.tweet, 'http://dtweet.com'));
+  await copyTextToClipboard(tweetShareUrl(props.tweet, APP_LINK_ORIGIN));
   copied.value = true;
   setTimeout(() => {
     copied.value = false;
