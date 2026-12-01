@@ -8,6 +8,7 @@ import type { PropType } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { requireLoginForWritableAction } from '@/lib/authNavigation'
 import { copyTextToClipboard, tweetProviderShareUrl, tweetShareUrl } from '@/lib'
+import { APP_LINK_ORIGIN } from '@/constants'
 import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome'
 import EditorModal from '@/components/EditorModal.vue'
 const tweetStore = useTweetStore()
@@ -191,7 +192,11 @@ async function shareTweet() {
         return
       }
     } else {
-      url = tweetShareUrl(target)
+      // Share on the backend's share domain (check_upgrade), an HTTPS app-link
+      // host whose Worker sends browsers on to the HTTP web app. Same fallback
+      // as iOS and Android when the backend has not supplied one.
+      const domain = tweetStore.shareDomain || await tweetStore.fetchBackendDomain()
+      url = tweetShareUrl(target, domain ? `https://${domain}` : APP_LINK_ORIGIN)
     }
     await copyTextToClipboard(url)
     alertStore.success(t('tweet.linkCopied'))

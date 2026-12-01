@@ -612,6 +612,8 @@ export const useTweetStore = defineStore('tweetStore', {
         users: new Map<MimeiId, User>(),
         _followings: [] as MimeiId[],
         lapi: useLeitherStore(),
+        // Share/app-link host from check_upgrade, without a scheme. Shared links use https://.
+        shareDomain: '',
         appId: import.meta.env.VITE_MIMEI_APPID,
         installApk: import.meta.env.VITE_APP_PKG,
         _user: null as User | null,      // login user data
@@ -6060,14 +6062,13 @@ export const useTweetStore = defineStore('tweetStore', {
         },
 
         /**
-         * Fetches the backend domain from the server via check_upgrade API.
-         * Returns the domain without protocol prefix (matching iOS backendDomainToShare).
+         * Fetches the share domain from the backend via check_upgrade and keeps it
+         * in `shareDomain`. Uses the entry client so guests get it too; the corner
+         * menu shares on this domain. Returns it without protocol prefix.
          */
         async fetchBackendDomain(): Promise<string> {
-            const user = this.loginUser
-            if (!user) return ""
             try {
-                const ret = await user.client.RunMApp("check_upgrade", {
+                const ret = await this.lapi.client.RunMApp("check_upgrade", {
                     aid: this.appId,
                     ver: "last",
                     version: "v2",
@@ -6080,8 +6081,9 @@ export const useTweetStore = defineStore('tweetStore', {
                 }
                 if (!domain) return ""
                 // Strip protocol prefix like iOS does for placeholder display
-                if (domain.startsWith("https://")) return domain.slice(8)
-                if (domain.startsWith("http://")) return domain.slice(7)
+                if (domain.startsWith("https://")) domain = domain.slice(8)
+                else if (domain.startsWith("http://")) domain = domain.slice(7)
+                this.shareDomain = domain
                 return domain
             } catch (e) {
                 console.warn("[fetchBackendDomain] Failed:", e)

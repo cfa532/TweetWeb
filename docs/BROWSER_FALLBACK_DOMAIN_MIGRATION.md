@@ -10,8 +10,14 @@ all subdomains to av1. After DNS is ready, perform these steps in order:
 2. Bind the release app to `t1.<new-domain>` with `Leither mimei setdomain`,
    run on av1 from the Leither root directory.
 3. Update and deploy the Cloudflare Worker browser redirect.
-4. Update `upgradeDomain` in `TweetBackendApp/file_entries.go` and publish
-   the File-capable Go backend to both `tweet1` and `twbe` on gen8.
+
+The backend share domain (`upgradeDomain`, returned by `check_upgrade`) is no
+longer the browser host. Since December 1, 2026 it is `share.inoku.uk`, an
+HTTPS app-link domain served by the same Worker, which redirects browsers to
+`BROWSER_FALLBACK_ORIGIN`. A browser-host migration therefore changes only
+nginx, the Leither binding, and the Worker; the backend and clients are not
+republished. Section 4 below and the completion records describe the earlier
+arrangement, when `upgradeDomain` equalled the browser host.
 
 The current completed migration is:
 
@@ -250,6 +256,10 @@ new Worker version with these routes:
 Both release and debug use the File-capable Go backend in the repository root.
 Historical migration records below describe deployments at those dates. Their
 JavaScript release instructions were superseded on September 13, 2026.
+
+**Superseded December 1, 2026:** `upgradeDomain` is now the Worker share
+domain `share.inoku.uk` and must not be set to the browser host. Skip this
+section for browser-host migrations. Historical procedure:
 
 The backend returns the share domain through `check_upgrade`. Update
 `upgradeDomain` in `../TweetBackendApp/file_entries.go`, without a scheme:

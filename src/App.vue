@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useTweetStore } from './stores';
 import { Alert } from './views';
 import { UserLogin } from './components';
 
 const route = useRoute();
 const router = useRouter();
+
+// Read the share domain at startup, as the native apps do, so a share copies
+// its link without waiting on the network (clipboard writes need the click).
+onMounted(() => { void useTweetStore().fetchBackendDomain(); });
 
 const showLoginModal = computed(() => route.query.login === '1');
 
