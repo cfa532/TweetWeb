@@ -24,14 +24,31 @@ const router = useRouter()
 const tweetId = computed(() => route.params.tweetId as MimeiId | undefined)
 const tweetTitle = ref()
 const txtConent = ref()
-const divAttach = ref()
 const dropHere = ref()
 
-const filesUpload = ref<File[]>([])
+// Every attachment of the draft in posting order: files still to upload and
+// attachments already stored (an edited tweet's own, or CID links). One list
+// lets the user drag any attachment to any position.
+const draftAttachments = ref<(File | MimeiFileType)[]>([])
+const isFile = (a: File | MimeiFileType): a is File => a instanceof File
+const filesUpload = computed(() => draftAttachments.value.filter(isFile))
+const mmFiles = computed(() => draftAttachments.value.filter((a): a is MimeiFileType => !isFile(a)))
 // A completed attachment belongs to the draft even if saving the tweet fails.
 // Key by the selected File so reordering preserves its uploaded reference.
 const completedAttachments = new WeakMap<File, MimeiFileType>()
-const uploadProgress = reactive<number[]>([])    // upload progress of each file
+// Upload progress of each file, keyed by the File so it follows reordering.
+const uploadProgress = reactive(new Map<File, number>())
+// Stable v-for keys, so reordering moves tiles instead of rebuilding previews.
+const attachmentKeys = new WeakMap<object, number>()
+let nextAttachmentKey = 0
+function attachmentKey(attachment: File | MimeiFileType): number {
+  let key = attachmentKeys.get(attachment)
+  if (key === undefined) {
+    key = nextAttachmentKey++
+    attachmentKeys.set(attachment, key)
+  }
+  return key
+}
 const draggedIndex = ref<number | null>(null)
 const dragOverIndex = ref<number | null>(null)
 const loading = ref(false)
@@ -56,7 +73,6 @@ const author = computed(() =>
   || props.editTweet?.author
   || tweetStore.loginUser!
 )
-const mmFiles = ref<MimeiFileType[]>([]);
 const showCidModal = ref(false);
 const isEditing = computed(() => !!props.editTweet)
 const canEmbedTweet = computed(() => isEditing.value || !tweetId.value)
@@ -99,8 +115,7 @@ const hasDraftContent = computed(() => {
   const hasText = (value: unknown) => typeof value === 'string' && value.trim().length > 0
   return hasText(tweetTitle.value)
     || hasText(txtConent.value)
-    || filesUpload.value.length > 0
-    || mmFiles.value.length > 0
+    || draftAttachments.value.length > 0
     || embeddedTweet.value !== null
 })
 
@@ -186,7 +201,7 @@ onMounted(async () => {
     tweet.value = props.editTweet
     tweetTitle.value = props.editTweet.title || ''
     txtConent.value = props.editTweet.content || ''
-    mmFiles.value = [...(props.editTweet.attachments || [])]
+    draftAttachments.value = [...(props.editTweet.attachments || [])]
     downloadable.value = props.editTweet.downloadable ?? true
     isPrivate.value = props.editTweet.isPrivate ?? false
     embeddedTweet.value = props.editTweet.originalTweet ?? (props.editTweet.originalTweetId ? {
@@ -199,9 +214,6 @@ onMounted(async () => {
     // resolve it without delaying editor initialization; submit will retry and
     // surface an error if the target author remains unavailable.
     void resolveEditAuthor().catch(() => undefined)
-    if (mmFiles.value.length > 0 && divAttach.value) {
-      divAttach.value.hidden = false
-    }
   } else {
     tweet.value = {
       mid: 'dfdfd',
@@ -240,28 +252,27 @@ async function uploadAttachedFiles(
   // the first upload resolve hostIds[0] fresh, and later files reuse that result.
   uploadAuthor.writableHostIp = null;
 
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
+  for (const file of files) {
     try {
       const completed = completedAttachments.get(file);
       if (completed) {
-        uploadProgress[i] = 100;
+        uploadProgress.set(file, 100);
         results.push({ status: 'fulfilled', value: completed });
         continue;
       }
 
       // Assign initial progress value
-      uploadProgress[i] = 0;
+      uploadProgress.set(file, 0);
 
       const fileType = getMediaType(file.type, file.name);
       let processedFile = file;
       let cid: string = '';
 
       if (isImageType(fileType)) {
-        cid = await retryUpload(() => uploadFileFromFile(file, i, uploadAuthor), file.name);
+        cid = await retryUpload(() => uploadFileFromFile(file, uploadAuthor), file.name);
 
       } else if (isVideoType(fileType)) {
-        uploadProgress[i] = 5; // Show initial progress
+        uploadProgress.set(file, 5); // Show initial progress
         let backendVideoType: string = MEDIA_TYPES.VIDEO;
         let backendVideoSize: number | undefined;
         let backendVideoAspectRatio: number | undefined;
@@ -289,7 +300,7 @@ async function uploadAttachedFiles(
                 file,
                 baseUrl,
                 cloudDrivePort,
-                (progress) => { uploadProgress[i] = progress; },
+                (progress) => { uploadProgress.set(file, progress); },
                 noResample.value,
                 progressiveVideo.value,
                 uploadAuthor.username
@@ -305,7 +316,7 @@ async function uploadAttachedFiles(
             backendVideoType = videoResult.mediaType || MEDIA_TYPES.VIDEO;
             backendVideoSize = videoResult.size;
             backendVideoAspectRatio = videoResult.aspectRatio;
-            uploadProgress[i] = 100;
+            uploadProgress.set(file, 100);
           } catch (error) {
             // tus-server is optional. Its upload or conversion failure must not
             // prevent publishing the original video through the release app.
@@ -314,8 +325,8 @@ async function uploadAttachedFiles(
         }
 
         if (!cid) {
-          uploadProgress[i] = 0;
-          cid = await retryUpload(() => uploadFileFromFile(file, i, uploadAuthor), file.name);
+          uploadProgress.set(file, 0);
+          cid = await retryUpload(() => uploadFileFromFile(file, uploadAuthor), file.name);
         }
         
         // Store backend-selected metadata for the attachment object.
@@ -326,7 +337,7 @@ async function uploadAttachedFiles(
       } else {
         // Handle other file types with new upload_ipfs API (matches iOS)
         cid = await retryUpload(
-          () => uploadFileFromFile(processedFile, i, uploadAuthor),
+          () => uploadFileFromFile(processedFile, uploadAuthor),
           file.name
         );
       }
@@ -390,7 +401,6 @@ async function onSubmit() {
 
   loading.value = true
   submitError.value = ''
-  let attachments = <MimeiFileType[]>[]
   try {
     if (props.editTweet
       && props.editTweet.authorId !== loginUser.mid
@@ -399,17 +409,16 @@ async function onSubmit() {
     }
     const uploadAuthor = await resolveEditAuthor()
     if (filesUpload.value.length > 0) {
-      attachments = (await uploadAttachedFiles(filesUpload.value, uploadAuthor))
+      const uploaded = (await uploadAttachedFiles(filesUpload.value, uploadAuthor))
         .filter((v) => v.status === 'fulfilled')
-        .map((v: any) => v.value)
-      if (attachments.length < filesUpload.value.length) {
+      if (uploaded.length < filesUpload.value.length) {
         throw new Error(t('errors.attachmentsFailed'))
       }
     }
 
-    const finalAttachments = isEditing.value
-      ? mmFiles.value.concat(attachments)
-      : attachments.concat(mmFiles.value)
+    // Every file is uploaded now; post attachments in the order the user arranged.
+    const finalAttachments = draftAttachments.value.map(a =>
+      isFile(a) ? completedAttachments.get(a)! : a)
 
     // The save APIs manage attachment retention with MMAddRef/MMDelRef.
     // MMAddRef pins each CID, so imported attachments need no separate pin call.
@@ -481,8 +490,7 @@ async function onSubmit() {
     submitRequestId.value = null
     txtConent.value = null
     tweetTitle.value = null
-    filesUpload.value = []
-    mmFiles.value = []
+    draftAttachments.value = []
     embeddedTweet.value = null
 
     // Fetch parent tweet once — used for both quote tweet and navigation
@@ -553,16 +561,15 @@ async function onSubmit() {
 // and chunking).
 async function uploadFileFromFile(
   file: File,
-  fileIndex: number,
   uploadAuthor: User,
 ): Promise<string> {
   const cid = await tweetStore.uploadBlobToIpfs(
     uploadAuthor,
     file,
-    (percent) => { uploadProgress[fileIndex] = percent },
+    (percent) => { uploadProgress.set(file, percent) },
     uploadAuthor.writableHostIp,
   )
-  uploadProgress[fileIndex] = 100
+  uploadProgress.set(file, 100)
   return cid
 }
 
@@ -656,12 +663,11 @@ async function onSelect(e: Event) {
           return e.size === file.size && e.name === file.name
         }) === -1
       ) {
-        filesUpload.value.push(file)
+        draftAttachments.value.push(file)
       }
     }
 
     if (filesUpload.value.length > 0) {
-      divAttach.value!.hidden = false;
       dropHere.value!.hidden = true;
     }
   }
@@ -681,11 +687,12 @@ function dragLeave(e: DragEvent) {
   }
 }
 
-function removeFile(f: File) {
-  completedAttachments.delete(f)
-  // removed file from preview list
-  var i = filesUpload.value.findIndex((e: File) => e == f)
-  filesUpload.value.splice(i, 1)
+function removeAttachment(a: File | MimeiFileType) {
+  if (isFile(a)) {
+    completedAttachments.delete(a)
+    uploadProgress.delete(a)
+  }
+  draftAttachments.value.splice(draftAttachments.value.indexOf(a), 1)
 }
 
 function goBack() {
@@ -704,21 +711,19 @@ function openUserPage() {
 const handleCids = (ids: MimeiFileType[]) => {
   ids = ids.map(file => ({ ...file, mid: file.mid.trim() }))
   if (isEditing.value) {
-    const merged = [...mmFiles.value]
-    const existingIds = new Set(merged.map(file => file.mid))
+    const existingIds = new Set(mmFiles.value.map(file => file.mid))
     ids.forEach(file => {
       if (!existingIds.has(file.mid)) {
         existingIds.add(file.mid)
-        merged.push(file)
+        draftAttachments.value.push(file)
       }
     })
-    mmFiles.value = merged
   } else {
-    mmFiles.value = ids;
+    // A new draft's links are replaced by each CID selection; its files stay.
+    draftAttachments.value = [...filesUpload.value, ...ids];
   }
   showCidModal.value = false;
   if (ids.length > 0) {
-    divAttach.value.hidden = false
     if (!isEditing.value && !tweetTitle.value && !txtConent.value) {
       txtConent.value = ids[0].fileName?.replace(/\.[^.]+$/, '') || '';
     }
@@ -729,13 +734,6 @@ const cancelCidsModal = () => {
 };
 const openModal = () => {
   showCidModal.value = true;
-}
-function removeMimei(m: MimeiFileType) {
-  const i = mmFiles.value.findIndex((e) => e.mid == m.mid)
-  mmFiles.value.splice(i, 1)
-  if (filesUpload.value.length == 0 && mmFiles.value.length == 0) {
-    divAttach.value.hidden = true
-  }
 }
 
 // Drag and drop handlers for reordering files
@@ -761,20 +759,9 @@ function handleDrop(e: DragEvent, dropIndex: number) {
     return
   }
   
-  // Reorder files
-  const draggedFile = filesUpload.value[draggedIndex.value]
-  const draggedProgress = uploadProgress[draggedIndex.value]
-  
-  // Remove from original position
-  filesUpload.value.splice(draggedIndex.value, 1)
-  uploadProgress.splice(draggedIndex.value, 1)
-  
-  // Adjust drop index if needed (since we removed an item)
-  const adjustedDropIndex = draggedIndex.value < dropIndex ? dropIndex - 1 : dropIndex
-  
-  // Insert at new position
-  filesUpload.value.splice(adjustedDropIndex, 0, draggedFile)
-  uploadProgress.splice(adjustedDropIndex, 0, draggedProgress)
+  // The dragged attachment takes the drop target's position.
+  const [dragged] = draftAttachments.value.splice(draggedIndex.value, 1)
+  draftAttachments.value.splice(dropIndex, 0, dragged)
   
   // Reset drag state
   draggedIndex.value = null
@@ -911,23 +898,32 @@ function handleDragEnd() {
           <Loading :visible='loading' />
         </form>
       </div>
-      <div ref='divAttach' hidden class='preview-container'>
-        <Preview 
-          @file-canceled='removeFile(file)' 
-          v-for='(file, index) in filesUpload' 
-          :key='index' 
-          v-bind:src='file'
-          v-bind:progress='uploadProgress[index]'
-          :dragged="draggedIndex === index"
-          :drag-over="dragOverIndex === index"
-          @drag-start="handleDragStart(index)"
-          @drag-over="handleDragOver($event, index)"
-          @drag-leave="handleDragLeave"
-          @drop="handleDrop($event, index)"
-          @drag-end="handleDragEnd"
-        ></Preview>
-        <CidPreview @link-removed="removeMimei(m)" v-for="(m, index) in mmFiles" :key="index"
-          :src="m.fileName || m.mid" />
+      <div v-show='draftAttachments.length > 0' class='preview-container'>
+        <template v-for='(attachment, index) in draftAttachments' :key='attachmentKey(attachment)'>
+          <Preview v-if='isFile(attachment)'
+            @file-canceled='removeAttachment(attachment)'
+            :src='attachment'
+            :progress='uploadProgress.get(attachment)'
+            :dragged="draggedIndex === index"
+            :drag-over="dragOverIndex === index"
+            @drag-start="handleDragStart(index)"
+            @drag-over="handleDragOver($event, index)"
+            @drag-leave="handleDragLeave"
+            @drop="handleDrop($event, index)"
+            @drag-end="handleDragEnd"
+          ></Preview>
+          <CidPreview v-else
+            @link-removed='removeAttachment(attachment)'
+            :media='attachment'
+            :dragged="draggedIndex === index"
+            :drag-over="dragOverIndex === index"
+            @drag-start="handleDragStart(index)"
+            @drag-over="handleDragOver($event, index)"
+            @drag-leave="handleDragLeave"
+            @drop="handleDrop($event, index)"
+            @drag-end="handleDragEnd"
+          />
+        </template>
       </div>
     </div>
 </template>
