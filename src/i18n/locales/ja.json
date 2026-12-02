@@ -9,8 +9,6 @@
     "loading": "読み込み中...",
     "scrollToTop": "トップへ戻る",
     "back": "戻る",
-    "copy": "コピー",
-    "share": "共有",
     "publish": "公開",
     "submit": "送信",
     "ok": "OK",
@@ -214,42 +212,6 @@
       "downloadFailed": "ダウンロードに失敗しました。もう一度お試しください。"
     }
   },
-  "netdisk": {
-    "root": "ルート",
-    "upload": "アップロード",
-    "home": "ホーム",
-    "name": "名前",
-    "size": "サイズ",
-    "actions": "操作",
-    "download": "ダウンロード",
-    "view": "表示",
-    "emptyDirectory": "このディレクトリは空です",
-    "shareFile": "{name} を共有",
-    "fileUrl": "ファイルURL：",
-    "shareFailed": "ファイルの共有に失敗しました。もう一度お試しください。",
-    "shareDirFailed": "ディレクトリの共有に失敗しました。もう一度お試しください。",
-    "urlCopied": "URLをクリップボードにコピーしました！",
-    "loadFailed": "ディレクトリの読み込みに失敗しました",
-    "selectFiles": "少なくとも1つのファイルを選択してください",
-    "uploadSuccess": "ファイルのアップロードに成功しました：{names}",
-    "chooseFiles": "ファイルを選択",
-    "pause": "一時停止",
-    "resume": "再開",
-    "maxFileSize": "ファイルサイズの制限を超えています（4GB）",
-    "uploadFailed": "アップロードに失敗しました",
-    "uploadAborted": "アップロードが中止されました",
-    "descriptionPlaceholder": "ファイルの説明を追加...",
-    "calculating": "計算中...",
-    "remaining": "残り",
-    "videoNotSupported": "お使いのブラウザはこの動画/音声形式に対応していません。",
-    "resumable": "再開可能なアップロードを有効にする",
-    "viewFailed": "ファイルを表示できませんでした。もう一度お試しください。",
-    "fileNotFound": "ファイルが見つかりません。",
-    "sharedFileFailed": "共有ファイルを読み込めませんでした",
-    "retryCount": "再試行 {count}/{max}",
-    "uploadUrlMissing": "アップロードは完了しましたが、URL がありません。",
-    "registrationFailed": "ファイルの登録に失敗しました：{status} - {error}"
-  },
   "cid": {
     "fileName": "ファイル名",
     "aspectRatio": "アスペクト比",
@@ -270,7 +232,6 @@
   },
   "botVerification": "OKをクリック。あなたがロボットではないことを証明してください\n\n開け！ゴマ",
   "userActions": {
-    "netdisk": "ネットディスク"
   },
   "size": {
     "bytes": "バイト"
@@ -319,7 +280,6 @@
   },
   "errors": {
     "notLoggedIn": "ログインしていません",
-    "usernameRequired": "ユーザー名を入力してください",
     "userNotFound": "ユーザーが見つかりません。ユーザー名を確認してください。",
     "userDataFailed": "ユーザー情報を取得できませんでした。もう一度お試しください。",
     "authenticationFailed": "認証に失敗しました。ログイン情報を確認してください。",
@@ -340,8 +300,6 @@
     "tweetNoResponse": "ツイートのアップロードに失敗しました：サーバーから応答がありません",
     "updateNoResponse": "ツイートの更新に失敗しました：サーバーから応答がありません",
     "uploadUnknown": "ツイートのアップロード中に不明なエラーが発生しました",
-    "serverStatus": "サーバーへのリクエストに失敗しました：{status}",
-    "networkResponse": "ネットワーク応答が正常ではありません",
-    "responseReader": "応答を読み取れませんでした"
+    "networkResponse": "ネットワーク応答が正常ではありません"
   }
 }

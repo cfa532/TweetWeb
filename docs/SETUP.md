@@ -148,9 +148,6 @@ PORT=3000
 # Required for private-drive access; not required for tweet-video conversion
 AUTHORIZED_USERNAME=admin
 
-# Network Disk Path (optional)
-NET_DISK=/path/to/your/network/disk
-
 # CORS Configuration (optional)
 CORS_ORIGIN=http://localhost:5173
 ```
@@ -317,9 +314,6 @@ NODE_ENV=development
 
 # Required for private-drive access; not required for tweet-video conversion
 AUTHORIZED_USERNAME=admin
-
-# Network Disk
-NET_DISK=/path/to/network/disk
 
 # CORS
 CORS_ORIGIN=http://localhost:5173,http://localhost:4173

@@ -9,8 +9,6 @@
     "loading": "Loading...",
     "scrollToTop": "Scroll to top",
     "back": "Back",
-    "copy": "Copy",
-    "share": "Share",
     "publish": "Publish",
     "submit": "Submit",
     "ok": "OK",
@@ -214,42 +212,6 @@
       "downloadFailed": "Download failed. Please try again."
     }
   },
-  "netdisk": {
-    "root": "Root",
-    "upload": "Upload",
-    "home": "Home",
-    "name": "Name",
-    "size": "Size",
-    "actions": "Actions",
-    "download": "Download",
-    "view": "View",
-    "emptyDirectory": "This directory is empty",
-    "shareFile": "Share {name}",
-    "fileUrl": "File URL:",
-    "shareFailed": "Failed to share file. Please try again.",
-    "shareDirFailed": "Failed to share directory. Please try again.",
-    "urlCopied": "URL copied to clipboard!",
-    "loadFailed": "Failed to load directory",
-    "selectFiles": "Please select at least one file",
-    "uploadSuccess": "Files uploaded successfully: {names}",
-    "chooseFiles": "Choose Files",
-    "pause": "Pause",
-    "resume": "Resume",
-    "maxFileSize": "Max file size exceeded (4GB)",
-    "uploadFailed": "Upload failed",
-    "uploadAborted": "Upload aborted",
-    "descriptionPlaceholder": "Add a description for your files...",
-    "calculating": "calculating...",
-    "remaining": "remaining",
-    "videoNotSupported": "Your browser does not support the video/audio tag.",
-    "resumable": "Enable resumable uploads",
-    "viewFailed": "Failed to view file. Please try again.",
-    "fileNotFound": "File not found.",
-    "sharedFileFailed": "Failed to load shared file",
-    "retryCount": "Retry {count}/{max}",
-    "uploadUrlMissing": "Upload URL is missing after successful upload.",
-    "registrationFailed": "File registration failed: {status} - {error}"
-  },
   "cid": {
     "fileName": "File Name",
     "aspectRatio": "Aspect Ratio",
@@ -270,7 +232,6 @@
   },
   "botVerification": "Click OK. Prove you aren't bot.\n\nOpen Sesame!",
   "userActions": {
-    "netdisk": "Netdisk"
   },
   "size": {
     "bytes": "Bytes"
@@ -319,7 +280,6 @@
   },
   "errors": {
     "notLoggedIn": "Not logged in",
-    "usernameRequired": "Username is required",
     "userNotFound": "User not found. Please check your username.",
     "userDataFailed": "Could not fetch user data. Please try again.",
     "authenticationFailed": "Authentication failed. Please check your credentials.",
@@ -340,8 +300,6 @@
     "tweetNoResponse": "Tweet upload failed: No response from server",
     "updateNoResponse": "Tweet update failed: No response from server",
     "uploadUnknown": "Unknown error occurred during tweet upload",
-    "serverStatus": "Server request failed: {status}",
-    "networkResponse": "Network response was not ok",
-    "responseReader": "Failed to get reader from response"
+    "networkResponse": "Network response was not ok"
   }
 }

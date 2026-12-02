@@ -1,7 +1,7 @@
 import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router';
 import type { RouteLocationNormalized } from 'vue-router';
-import { UserPage, MainPage, TweetDetail, UserLogin as Login, AddPost, CloudFileList, Shared,
-  IPs, UploadPackage, DownloadPackage, DownloadPage, Followings, Followers, Contact, UploadFile,
+import { UserPage, MainPage, TweetDetail, UserLogin as Login, AddPost,
+  IPs, UploadPackage, DownloadPackage, DownloadPage, Followings, Followers, Contact,
   MediaViewerModal, UserAccount, LeitherSetupNotice
 } from "@/components"
 import { useAlertStore } from '@/stores';
@@ -12,7 +12,6 @@ const loginModalRouteNames = new Set([
   'UserPage',
   'followings',
   'followers',
-  'shared',
   'downloadApk',
   'download',
   'apk',
@@ -126,39 +125,6 @@ export const router = createRouter({
           next({ name: 'login', query: { redirect: to.fullPath } })
         } else
           next()
-      }
-    },
-    {
-      path: '/shared/:mid',
-      name: "shared",
-      component: Shared,
-      props: true
-    },
-    {
-      // show files on appointed location on a server
-      path: '/netdisk',
-      name: 'netdisk',
-      component: CloudFileList,
-      beforeEnter: (to, from, next) => {
-        let user = getStoredLoginUser()
-        if (!user) {
-          next({ name: 'login', query: { redirect: to.fullPath } })
-        } else
-          next()
-      },
-    },
-    {
-      // upload regular file to server
-      path: '/upload',
-      name: "uploadFile",
-      component: UploadFile,
-      beforeEnter: (to, from, next) => {
-        let user = getStoredLoginUser()
-        if (!user) {
-          next({ name: 'login', query: { redirect: to.fullPath } })
-        } else {
-          next()
-        }
       }
     },
     { 

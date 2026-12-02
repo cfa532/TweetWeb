@@ -7,7 +7,6 @@ This server provides TUS (Tus Resumable Upload) functionality along with video c
 - **TUS Upload**: Resumable file uploads using the TUS protocol
 - **Video Conversion**: Automatic video to HLS conversion with IPFS upload
 - **File Browser**: Web interface for browsing uploaded files
-- **Network Disk**: Access to files stored in a network disk directory
 - **Tar Extraction**: Extract tar/tar.gz files to temporary directories
 - **ZIP Processing**: Process pre-converted HLS content in ZIP files
 
@@ -23,7 +22,6 @@ npm install
 ```env
 PORT=3000
 AUTHORIZED_USERNAME=your_username
-NET_DISK=/path/to/your/network/disk
 ```
 
 3. Start the server:
@@ -332,7 +330,6 @@ The following endpoints do NOT require authorization:
 - `/process-zip` - ZIP file processing
 - `/process-zip/status/:jobId` - ZIP processing status
 - `/extract-tar` - Tar file extraction
-- `/netd/*` - File access paths
 - `/files/register` - File registration
 
 Ordinary drive uploads to `POST /upload` still require `AUTHORIZED_USERNAME`

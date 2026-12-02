@@ -10,7 +10,6 @@ Complete API reference for TweetWeb backend services.
 - [ZIP Processing API](#zip-processing-api)
 - [File Upload API](#file-upload-api)
 - [Tar Extraction API](#tar-extraction-api)
-- [Network Disk API](#network-disk-api)
 - [Error Handling](#error-handling)
 - [Rate Limiting](#rate-limiting)
 - [Examples](#examples)
@@ -35,7 +34,6 @@ Most endpoints do not require authentication. Endpoints that require authorizati
 - `/process-zip/status/:jobId` - ZIP status
 - `/extract-tar` - Tar extraction
 - `/files/register` - File registration
-- `/netd/*` - Network disk file access
 
 ### Protected Endpoints
 
@@ -522,42 +520,6 @@ Extract tar or tar.gz files to a temporary directory.
   "success": false,
   "message": "Failed to extract tar file",
   "error": "Detailed error message"
-}
-```
-
----
-
-## Network Disk API
-
-### GET /netd/*
-
-Access files stored in the configured network disk directory.
-
-#### Request
-
-**URL Pattern**: `/netd/<filepath>`
-
-**Example**: `/netd/documents/report.pdf`
-
-#### Response
-
-Returns the requested file with appropriate `Content-Type` header.
-
-#### Error Responses
-
-**File Not Found** (404):
-```json
-{
-  "success": false,
-  "message": "File not found"
-}
-```
-
-**Access Denied** (403):
-```json
-{
-  "success": false,
-  "message": "Access denied"
 }
 ```
 

@@ -283,12 +283,6 @@ const uploadTweet = async () => {
     router.push({ name: 'post' })
 }
 
-const openNetdisk = () => {
-    closeAccountMenu()
-    if (!requireLoginForWritableAction(isLoggedIn.value, router, route.fullPath)) return
-    router.push({ name: 'netdisk' })
-}
-
 const logout = () => {
     closeAccountMenu()
     tweetStore.logout()
@@ -462,7 +456,6 @@ async function onAccountAvatarError() {
 
                     <template v-else>
                         <a href="#" class="account-dropdown-item" @click.prevent="uploadTweet">{{ $t('common.publish') }}</a>
-                        <a href="#" class="account-dropdown-item" @click.prevent="openNetdisk">{{ $t('userActions.netdisk') }}</a>
                         <a href="#" class="account-dropdown-item" @click.prevent="goToAccount">{{ $t('auth.account') }}</a>
                         <a href="#" class="account-dropdown-item" @click.prevent="logout">{{ $t('auth.logout') }}</a>
                     </template>

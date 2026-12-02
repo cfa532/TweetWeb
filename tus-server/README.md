@@ -40,7 +40,6 @@ to the exact dTweet username allowed to use them:
 ```env
 PORT=3000
 AUTHORIZED_USERNAME=your_username
-NET_DISK=/path/to/your/network/disk
 ```
 
 See [Setup Guide - Environment Configuration](../docs/SETUP.md#environment-configuration) for complete configuration options.
@@ -219,7 +218,6 @@ tus-server/
 ├── zipRoutes.js            # ZIP processing endpoints
 ├── uploadRoutes.js         # File upload endpoints
 ├── leitherDetector.js      # Leither port detection
-├── netdisk.js              # Network disk routes
 ├── uploadedFilesBrowser.js # File browsing
 ├── package.json            # Dependencies
 └── README.md              # This file

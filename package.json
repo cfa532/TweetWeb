@@ -19,7 +19,6 @@
     "@fortawesome/vue-fontawesome": "^3.0.8",
     "@intlify/unplugin-vue-i18n": "^6.0.8",
     "@noble/curves": "^2.2.0",
-    "axios": "^1.8.4",
     "bootstrap": "^5.3.3",
     "hls.js": "^1.6.5",
     "marked": "^17.0.5",

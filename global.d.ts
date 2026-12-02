@@ -108,13 +108,3 @@ interface MimeiFileType {
     downloadable?: boolean
 };
 
-// File type returned by network drive
-type FileSystemItem = {
-    userId: MimeiId;    // user who shared the file
-    name: string;
-    path: string;
-    isDirectory: boolean;
-    size: number;
-    modified: string; // ISO 8601 date string
-    url: string;
-};

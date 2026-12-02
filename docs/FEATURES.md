@@ -189,13 +189,6 @@ TweetWeb provides two video processing pipelines:
 - **Direct Access**: Access content via IPFS CID
 - **Persistence**: Content persists on IPFS network
 
-### Network Disk
-
-- **File Browser**: Browse files on network disk
-- **File Access**: Access files via `/netd/*` endpoints
-- **File Sharing**: Share files with other users
-- **Storage Management**: Manage storage usage
-
 ### File Registration
 
 - **TUS Integration**: Register TUS-uploaded files

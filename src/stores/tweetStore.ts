@@ -5246,55 +5246,6 @@ export const useTweetStore = defineStore('tweetStore', {
                 client.timeout = originalTimeout
             }
         },
-        /**
-         * Shares a file with other users
-         * @param file The file to share
-         * @returns The Mimei ID of the shared file
-         */
-        async shareFile(file: FileSystemItem) {
-            const loginUser = this.loginUser
-            if (!loginUser) throw new Error(i18n.global.t('errors.notLoggedIn'))
-            const writableIp = await this.resolveWritableHostIp(loginUser)
-            const client = createPooledClient(writableIp, this.lapi.connectionPool)
-            const mid = await this.runWrite(client, writableIp, "share_file", {
-                aid: this.lapi.appId,
-                ver: "last",
-                file: JSON.stringify(file),
-                userid: loginUser.mid,
-            })
-            return mid
-        },
-        /**
-         * Retrieves a shared file by its Mimei ID
-         * @param mid A mimei id
-         * @returns the IP of a node that provides the mimei. IP only, no port number.
-         * There should be one node only for sharing a file on hard drive by its mimei label.
-         */
-        async getSharedFile(mid: MimeiId) {
-            // get file object and base url of the mid
-            let ip = await this.lapi.client.RunMApp("get_shared_file_ip", {
-                aid: this.lapi.appId,
-                ver: "last",
-                mid: mid
-            })
-            let ip0 = this.getIpWithoutPort(ip)
-            if (!ip0) {
-                console.error("Invalid IP", ip)
-                return
-            }
-
-            const hproseClient = createPooledClient(ip, this.lapi.connectionPool)
-            let file = await hproseClient.RunMApp("get_shared_file", {
-                aid: this.lapi.appId,
-                ver: "last",
-                mid: mid
-            })
-
-            const sharingUser = await this.getUser(file.userId)
-            // Cloud port is the file server port on the same node.
-            file.url = `http://${ip0}:${sharingUser?.cloudDrivePort}`   // base url for the file
-            return file
-        },
         async toggleFavorite(tweet: Tweet, isFavorite: boolean): Promise<Tweet> {
             return this.toggleSavedTweet(tweet, 'favorite', isFavorite)
         },

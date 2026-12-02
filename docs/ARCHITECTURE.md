@@ -92,10 +92,7 @@ App.vue
 │   └── TweetDetail.vue
 ├── DownloadPage.vue
 │   ├── DownloadPackage.vue
-│   ├── UploadPackage.vue
-│   ├── CloudFileList.vue
-│   ├── SharedFile.vue
-│   └── UploadFile.vue
+│   └── UploadPackage.vue
 └── ReqService.vue
 ```
 
@@ -200,7 +197,6 @@ tus-server/
 ├── zipRoutes.js            # ZIP processing endpoints
 ├── uploadRoutes.js         # File upload endpoints
 ├── leitherDetector.js      # Leither port detection utility
-├── netdisk.js              # Network disk routes
 └── uploadedFilesBrowser.js # File browsing
 ```
 

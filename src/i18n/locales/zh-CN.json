@@ -9,8 +9,6 @@
     "loading": "加载中...",
     "scrollToTop": "回到顶部",
     "back": "返回",
-    "copy": "复制",
-    "share": "分享",
     "publish": "发布",
     "submit": "提交",
     "ok": "确定",
@@ -214,42 +212,6 @@
       "downloadFailed": "下载失败，请重试。"
     }
   },
-  "netdisk": {
-    "root": "根目录",
-    "upload": "上传",
-    "home": "首页",
-    "name": "名称",
-    "size": "大小",
-    "actions": "操作",
-    "download": "下载",
-    "view": "查看",
-    "emptyDirectory": "此目录为空",
-    "shareFile": "分享 {name}",
-    "fileUrl": "文件链接：",
-    "shareFailed": "分享文件失败，请重试。",
-    "shareDirFailed": "分享目录失败，请重试。",
-    "urlCopied": "链接已复制！",
-    "loadFailed": "加载目录失败",
-    "selectFiles": "请至少选择一个文件",
-    "uploadSuccess": "文件上传成功：{names}",
-    "chooseFiles": "选择文件",
-    "pause": "暂停",
-    "resume": "继续",
-    "maxFileSize": "文件大小超过限制（4GB）",
-    "uploadFailed": "上传失败",
-    "uploadAborted": "上传已取消",
-    "descriptionPlaceholder": "为文件添加描述...",
-    "calculating": "计算中...",
-    "remaining": "剩余",
-    "videoNotSupported": "您的浏览器不支持该视频/音频格式。",
-    "resumable": "启用断点续传",
-    "viewFailed": "无法查看文件，请重试。",
-    "fileNotFound": "找不到文件。",
-    "sharedFileFailed": "无法加载共享文件",
-    "retryCount": "重试 {count}/{max}",
-    "uploadUrlMissing": "上传成功，但缺少上传网址。",
-    "registrationFailed": "文件登记失败：{status} - {error}"
-  },
   "cid": {
     "fileName": "文件名",
     "aspectRatio": "宽高比",
@@ -270,7 +232,6 @@
   },
   "botVerification": "点击OK。证明你不是机器人\n\n芝麻，开门！",
   "userActions": {
-    "netdisk": "网盘"
   },
   "size": {
     "bytes": "字节"
@@ -319,7 +280,6 @@
   },
   "errors": {
     "notLoggedIn": "尚未登录",
-    "usernameRequired": "请输入用户名",
     "userNotFound": "找不到用户，请检查用户名。",
     "userDataFailed": "无法获取用户资料，请重试。",
     "authenticationFailed": "身份验证失败，请检查登录信息。",
@@ -340,8 +300,6 @@
     "tweetNoResponse": "推文上传失败：服务器无响应",
     "updateNoResponse": "推文更新失败：服务器无响应",
     "uploadUnknown": "上传推文时发生未知错误",
-    "serverStatus": "服务器请求失败：{status}",
-    "networkResponse": "网络响应异常",
-    "responseReader": "无法读取响应"
+    "networkResponse": "网络响应异常"
   }
 }

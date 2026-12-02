@@ -183,7 +183,6 @@ Common issues:
 | `/process-zip/status/:jobId` | GET | Check ZIP processing status |
 | `/extract-tar` | POST | Extract tar/tar.gz files |
 | `/files/*` | * | TUS resumable upload endpoints |
-| `/netd/*` | GET | Access network disk files |
 
 Full API documentation: [API.md](API.md)
 
@@ -282,7 +281,6 @@ managed process, equivalent environment settings are:
 ```env
 PORT=3000
 AUTHORIZED_USERNAME=admin
-NET_DISK=/path/to/network/disk
 MAX_CONCURRENT_UPLOADS=3
 ```
 

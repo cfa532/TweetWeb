@@ -15,7 +15,6 @@ const { exec } = require('child_process');
 const { promisify } = require('util');
 const uploadRouter = require('./uploadRoutes');
 const fileBrowserRouter = require('./uploadedFilesBrowser');
-const netdisk = require('./netdisk');
 const videoRouter = require('./videoRoutes');
 const zipRouter = require('./zipRoutes');
 const agentRouter = require('./agentRoutes');
@@ -464,16 +463,6 @@ function checkAuthorizedUser(req, res, next) {
     return next();
   }
 
-  // Skip authorization for file access paths
-  if (req.path.startsWith('/netd/') && req.path !== '/netd') {
-    return next();
-  }
-
-  // Skip authorization for /netd if a path query parameter is present
-  if (req.path === '/netd' && req.query.path) {
-    return next();
-  }
-  
   // Tweet videos share the public conversion policy; drive uploads require the
   // configured username. Parse all metadata before deciding, regardless of order.
   if (req.method === 'POST' && req.path === '/upload' && req.headers['upload-metadata']) {
@@ -649,7 +638,6 @@ app.use('/', uploadRouter);     // TUS upload handling
 app.use('/', createShareRoutes(uploadRouter.registries)); // File sharing and gated downloads
 app.use('/', lifedriveRoutes);  // LifeDrive network-drive downloads
 app.use('/', fileBrowserRouter); // File browser interface
-app.use('/', netdisk);          // Network disk functionality
 app.use('/', videoRouter);       // Video routes
 app.use('/', zipRouter);         // ZIP processing routes
 app.use('/api/agent', agentRouter()); // Agent proxy routes

@@ -98,7 +98,7 @@ export function createEntryClient({
         // Only known read-only lookups may elect the entry route. In particular,
         // registration must never be duplicated across racing nodes.
         const lookup = method === 'Getvar' || (method === 'RunMApp' &&
-            ['get_provider_ips', 'get_node_ips', 'get_userid', 'get_shared_file_ip'].includes(args[0]))
+            ['get_provider_ips', 'get_node_ips', 'get_userid'].includes(args[0]))
         if (allowRace && lookup && raceIndices.length > 0 && !selection) {
             selection = selectRoute(method, args).then(winner => {
                 activeIndex = winner.index
