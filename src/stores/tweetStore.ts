@@ -3789,6 +3789,9 @@ export const useTweetStore = defineStore('tweetStore', {
                 for (const e of comments) {
                     if (!e) continue  // null entry — comment not yet synced to read node, no ID available
                     if (!e.mid) continue
+                    // Deleted locally but still on a page read before the delete reached
+                    // this node (see CornerMenu): replacing the list must not restore it.
+                    if (this._deletedTweetIds.has(e.mid)) continue
                     if (!e.authorId) continue  // has mid but malformed — skip
                     const locallyKnown = this.tweetIndex.get(e.mid)
                     const override = this.interactionOverrides.get(e.mid)
@@ -3904,7 +3907,8 @@ export const useTweetStore = defineStore('tweetStore', {
             const newComments: any[] = []
 
             for (const e of rawComments) {
-                if (!e || !e.mid || !e.authorId || existingMids.has(e.mid)) continue
+                // Skip deleted comments for the same reason as loadComments.
+                if (!e || !e.mid || !e.authorId || existingMids.has(e.mid) || this._deletedTweetIds.has(e.mid)) continue
                 const locallyKnown = this.tweetIndex.get(e.mid)
                 const override = this.interactionOverrides.get(e.mid)
                 const serverFlags = Array.isArray(e.favorites) ? [...e.favorites] : [false, false, false]

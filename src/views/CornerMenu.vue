@@ -297,7 +297,11 @@ async function confirmDeleteItem() {
         const previousCount = parentTweet.commentCount
 
         // Remove optimistically so the UI updates immediately; roll back if the
-        // server call fails (e.g. writable host is unavailable).
+        // server call fails (e.g. writable host is unavailable). The deletion is
+        // recorded first: a comments read already in flight, or answered by a node
+        // that has not synced the delete yet, still lists it, and loadComments /
+        // loadMoreComments skip recorded deletions instead of putting it back.
+        tweetStore._deletedTweetIds.add(commentIdToDelete)
         if (previousComments) {
           parentTweet.comments = previousComments.filter((c: Tweet) => c && c.mid !== commentIdToDelete)
           if (previousCount !== undefined) {
@@ -314,8 +318,17 @@ async function confirmDeleteItem() {
             props.parentTweet.authorId
           )
         } catch (error) {
+          tweetStore._deletedTweetIds.delete(commentIdToDelete)
           if (previousComments) {
-            parentTweet.comments = previousComments
+            // Put back only this comment. A comments read that finished during the
+            // request may have changed the rest of the list; restoring the snapshot
+            // would undo it.
+            const deletedComment = previousComments.find((c: Tweet) => c?.mid === commentIdToDelete)
+            const currentComments = parentTweet.comments ?? []
+            if (deletedComment && !currentComments.some((c: Tweet) => c?.mid === commentIdToDelete)) {
+              parentTweet.comments = [...currentComments, deletedComment]
+                .sort((a: Tweet, b: Tweet) => (b.timestamp as number) - (a.timestamp as number))
+            }
             parentTweet.commentCount = previousCount
           }
           throw error
