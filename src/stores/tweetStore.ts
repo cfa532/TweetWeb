@@ -84,6 +84,26 @@ function commentsCacheKey(parentTweetId: string): string {
     return `comments_${parentTweetId}`
 }
 
+const COMMENT_LISTS_WIPED_KEY = 'commentListsWipedAfterDeletionFix'
+
+/**
+ * One-time removal of every cached comment list, for comments deleted before the
+ * deletion fix of Dec 2026: a deleted comment stayed in its saved list and painted again
+ * on the next visit. Lists refill from the server when their detail page loads.
+ */
+function wipeCachedCommentListsOnce() {
+    if (localStorage.getItem(COMMENT_LISTS_WIPED_KEY)) return
+    const prefix = commentsCacheKey('')
+    const listKeys: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i)
+        if (key?.startsWith(prefix)) listKeys.push(key)
+    }
+    listKeys.forEach(key => localStorage.removeItem(key))
+    localStorage.setItem(COMMENT_LISTS_WIPED_KEY, '1')
+}
+wipeCachedCommentListsOnce()
+
 type SavedListType = 'bookmark_list' | 'favorite_list'
 
 function savedListCacheKey(userId: string, type: SavedListType): string {
