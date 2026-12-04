@@ -12,6 +12,7 @@ import { ref } from 'vue'
  *  - Only one video plays at a time.
  *  - When the primary ends, the next sibling in the same tweet plays,
  *    then advances to the next visible video in the feed.
+ *  - After all eligible visible videos finish, starts another playback cycle.
  *  - Debounces selection during scroll to avoid rapid switching.
  *  - Exposes primary health so the media-loading coordinator can defer
  *    offscreen preloads until the primary is buffered enough to play.
@@ -49,22 +50,17 @@ interface VideoEntry {
 }
 
 const registry = new Map<HTMLVideoElement, VideoEntry>()
-// Videos that stopped because they dropped below the keep threshold. They won't
-// be re-promoted while still in the [play, keep) band (50–70%), which is what
-// makes "stop below 70%" hold instead of flapping; cleared once back ≥ 70%.
-const yieldedVideos = new Set<HTMLVideoElement>()
 // Videos that played to their end. The player rewinds a finished video to its
 // first frame (so a tile doesn't sit on a black last frame), which clears the
 // element's `ended` flag — this set, not `el.ended`, is what "already played"
-// means here. Cleared when the video is unregistered or explicitly promoted.
+// means here. Cleared when the video is unregistered or promoted for playback.
 const finishedVideos = new Set<HTMLVideoElement>()
 let primaryVideo: HTMLVideoElement | null = null
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
-/** A video starts playing once this fraction of its TWEET container is visible. */
-const MIN_PLAY_VISIBLE_RATIO = 0.5
-/** The current primary stops once its tweet container drops below this fraction. */
-const MIN_KEEP_VISIBLE_RATIO = 0.7
+/** Start and retain playback at the same visibility threshold. A stricter keep
+ *  threshold can demote a freshly selected video without any viewport change. */
+const MIN_VISIBLE_RATIO = 0.5
 const DEBOUNCE_MS = 200
 
 // Track scroll direction so selectPrimary can pick the video the user is
@@ -76,7 +72,7 @@ if (typeof window !== 'undefined') {
     const y = window.scrollY
     if (y !== lastScrollY) scrollDirection = y > lastScrollY ? 'down' : 'up'
     lastScrollY = y
-    // Re-evaluate primary on scroll so the keep/demote thresholds (measured
+    // Re-evaluate primary on scroll so the visibility threshold (measured
     // fresh) actually take effect as the user scrolls, not only at IO thresholds.
     scheduleSelection()
   }, { passive: true })
@@ -103,7 +99,6 @@ export function unregisterVideo(el: HTMLVideoElement) {
       observers.delete(el)
     }
     registry.delete(el)
-    yieldedVideos.delete(el)
     finishedVideos.delete(el)
     if (primaryVideo === el) {
       el.removeEventListener('ended', handlePrimaryEnded)
@@ -115,7 +110,7 @@ export function unregisterVideo(el: HTMLVideoElement) {
   }
 }
 
-/** Mark a video as played to its end, so it is no longer an autoplay candidate.
+/** Mark a video as played to its end until it is promoted for playback again.
  *  Called by the player from its own 'ended' handler, which rewinds the element
  *  and therefore clears `el.ended` before the coordinator could read it. */
 export function markVideoFinished(el: HTMLVideoElement) {
@@ -181,10 +176,10 @@ function viewportRatioFor(element: HTMLElement | null): number {
 }
 
 /** Live viewport ratio + top of a video's tweet container (null if no container). */
-function tweetVisibility(entry: VideoEntry): { ratio: number; top: number } | null {
+function tweetVisibility(entry: VideoEntry): { container: HTMLElement; ratio: number; top: number } | null {
   const container = getTweetContainer(entry)
   if (!container) return null
-  return { ratio: viewportRatioFor(container), top: container.getBoundingClientRect().top }
+  return { container, ratio: viewportRatioFor(container), top: container.getBoundingClientRect().top }
 }
 
 /** Earlier in DOM / reading order wins when geometry is ambiguous (subpixel ties). */
@@ -193,16 +188,42 @@ function isBeforeInDocumentOrder(a: VideoEntry, b: VideoEntry): boolean {
   return Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING)
 }
 
+/** Use the same visibility rules and ordering for scroll selection and replay. */
+function visibleCandidates(): VideoEntry[] {
+  const candidates: { entry: VideoEntry; container: HTMLElement; top: number; ratio: number }[] = []
+  for (const entry of registry.values()) {
+    // Hard guard: the video's own wrapper must still intersect the viewport,
+    // otherwise a tall tweet that is in view but whose media grid scrolled past
+    // could be promoted.
+    if (entry.ratio <= 0) continue
+    const info = tweetVisibility(entry)
+    if (!info) continue
+    if (info.ratio < MIN_VISIBLE_RATIO) continue
+    candidates.push({ entry, ...info })
+  }
+
+  return candidates.sort((a, b) => {
+    if (a.entry === b.entry) return 0
+    // Keep siblings in DOM order, regardless of scroll direction.
+    if (a.container !== b.container) {
+      if (Math.abs(a.top - b.top) > 1e-3) {
+        return scrollDirection === 'down' ? a.top - b.top : b.top - a.top
+      }
+      if (a.ratio !== b.ratio) return b.ratio - a.ratio
+    }
+    return isBeforeInDocumentOrder(a.entry, b.entry) ? -1 : 1
+  }).map(candidate => candidate.entry)
+}
+
 function selectPrimary() {
   if (primaryVideo) {
     const current = registry.get(primaryVideo)
     if (current && !finishedVideos.has(current.el)) {
       const tweetRatio = tweetVisibility(current)?.ratio ?? 0
-      if (tweetRatio >= MIN_KEEP_VISIBLE_RATIO) {
+      if (tweetRatio >= MIN_VISIBLE_RATIO) {
         return // still mostly visible — keep playing
       }
-      // Dropped below the keep threshold: stop and yield to the next video.
-      yieldedVideos.add(primaryVideo)
+      // Dropped below the visibility threshold: stop and select another video.
       if (!current.el.paused) current.el.pause()
       primaryVideo.removeEventListener('ended', handlePrimaryEnded)
       const cb = current.onPrimaryChange
@@ -214,58 +235,7 @@ function selectPrimary() {
     }
   }
 
-  // Rank candidates by their TWEET container's live geometry, not the video
-  // wrapper's. The tweet is the stable unit the user is actually reading.
-  let best: VideoEntry | null = null
-  let bestTweet: HTMLElement | null = null
-  let bestTop = 0
-  let bestRatio = 0
-  for (const entry of registry.values()) {
-    if (finishedVideos.has(entry.el)) continue
-    // Hard guard: the video's own wrapper must still intersect the viewport,
-    // otherwise a tall tweet that is in view but whose media grid scrolled past
-    // could be promoted.
-    if (entry.ratio <= 0) continue
-    const info = tweetVisibility(entry)
-    if (!info) continue
-    // A yielded video stopped below the keep threshold; it must climb back to
-    // ≥ keep before it is eligible again (prevents flapping in the 50–70% band).
-    if (yieldedVideos.has(entry.el)) {
-      if (info.ratio >= MIN_KEEP_VISIBLE_RATIO) yieldedVideos.delete(entry.el)
-      else continue
-    }
-    if (info.ratio < MIN_PLAY_VISIBLE_RATIO) continue
-    const tweet = getTweetContainer(entry)
-
-    if (!best) {
-      best = entry
-      bestTweet = tweet
-      bestTop = info.top
-      bestRatio = info.ratio
-      continue
-    }
-
-    // Same tweet: pick the earlier video in DOM order (stable for multi-video tweets).
-    if (tweet && bestTweet && tweet === bestTweet) {
-      if (isBeforeInDocumentOrder(entry, best)) best = entry
-      continue
-    }
-
-    // Different tweet: pick by scroll-direction edge, tiebreak on greater visibility.
-    const preferEntry =
-      scrollDirection === 'down'
-        ? info.top < bestTop - 1e-3 ||
-          (Math.abs(info.top - bestTop) <= 1e-3 && info.ratio > bestRatio)
-        : info.top > bestTop + 1e-3 ||
-          (Math.abs(info.top - bestTop) <= 1e-3 && info.ratio > bestRatio)
-    if (preferEntry) {
-      best = entry
-      bestTweet = tweet
-      bestTop = info.top
-      bestRatio = info.ratio
-    }
-  }
-
+  const best = visibleCandidates()[0]
   if (best) {
     setPrimary(best.el)
   } else if (primaryVideo) {
@@ -309,38 +279,24 @@ function autoplayElement(el: HTMLVideoElement) {
   }
 }
 
-/** When the primary video ends, play the next sibling in the same tweet. */
+/** When the primary ends, advance within its tweet or to the next visible video. */
 function handlePrimaryEnded() {
   if (!primaryVideo) return
-  const currentEntry = registry.get(primaryVideo)
-  if (!currentEntry) return
-  const tweetContainer = getTweetContainer(currentEntry)
-  if (!tweetContainer) return
-
-  // Only advance if the tweet is still visible (measured on the tweet container)
-  const tweetStillVisible = (tweetVisibility(currentEntry)?.ratio ?? 0) >= MIN_KEEP_VISIBLE_RATIO
-  if (!tweetStillVisible) return
-
-  // Gather all videos in this tweet, sorted by DOM order
-  const tweetVideos = [...registry.values()]
-    .filter(e => getTweetContainer(e) === tweetContainer)
-    .sort((a, b) => {
-      const pos = a.wrapper.compareDocumentPosition(b.wrapper)
-      return pos & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
-    })
-
-  const currentIndex = tweetVideos.findIndex(e => e.el === primaryVideo)
-  if (currentIndex >= 0 && currentIndex + 1 < tweetVideos.length) {
-    setPrimary(tweetVideos[currentIndex + 1].el)
-  } else {
-    // No more videos in this tweet — pick the next visible video in the feed.
-    // selectPrimary skips finished videos, so it will find the next candidate.
+  const candidates = visibleCandidates()
+  if (candidates.length === 0) {
     selectPrimary()
+    return
   }
+
+  // Advance in current viewport order and wrap, including a lone video. If the
+  // finished video has left the eligible set, start from the first candidate.
+  const currentIndex = candidates.findIndex(entry => entry.el === primaryVideo)
+  setPrimary(candidates[(currentIndex + 1) % candidates.length].el)
 }
 
 function setPrimary(el: HTMLVideoElement) {
-  if (primaryVideo === el) return
+  const replay = finishedVideos.has(el)
+  if (primaryVideo === el && !replay) return
 
   // Clean up ended listener on old primary
   if (primaryVideo) {
@@ -348,10 +304,12 @@ function setPrimary(el: HTMLVideoElement) {
   }
 
   primaryVideo = el
-  yieldedVideos.delete(el)
   // Promotion is either a fresh candidate or an explicit user tap on a video
   // that already played — either way it is allowed to play again.
   finishedVideos.delete(el)
+  // A replay must seek even when the player could not retain the opening frame
+  // in its buffer. This also restarts a lone video that is still the primary.
+  if (replay) el.currentTime = 0
   hasPrimaryVideo.value = true
   // A newly promoted primary must earn healthy status before preloads resume.
   primaryVideoHealthy.value = false
