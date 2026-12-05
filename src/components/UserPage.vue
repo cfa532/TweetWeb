@@ -9,6 +9,7 @@ import { AppHeader } from '@/views';
 import { isBrowserReload, isCommentTweet, isWeChatBrowser, shouldResyncUser } from '@/lib';
 import { LoadingSpinner, PageLayout, TweetList } from '@/components';
 import { useScrollRestore } from '@/composables/useScrollRestore';
+import { MINIMUM_PROFILE_TWEETS, TWEET_PAGE_SIZE, useTweetPagination } from '@/composables/useTweetPagination';
 import { startFeedPolling } from '@/composables/useFeedPolling';
 
 const { t } = useI18n();
@@ -28,7 +29,6 @@ function hideBanner() {
 const isLoading = ref(false);
 const retryMessage = ref('');
 const pageNumber = ref(0);
-const scrollThreshold = 200; // Distance from bottom to trigger load
 const route = useRoute();
 const router = useRouter();
 const authorId = computed(() => route.params.authorId as MimeiId);
@@ -40,56 +40,14 @@ const pinnedTweets = ref<Tweet[]>([]);
 const visiblePinnedTweets = computed(() =>
     pinnedTweets.value.filter(tweet => !tweetStore._deletedTweetIds.has(tweet.mid))
 );
-const pageSize = 5; // Using the same page size as MainPage
+const pageSize = TWEET_PAGE_SIZE;
 const initialLoad = ref(true);
 const hasMoreTweets = ref(true); // Flag to track if more tweets are available
 const loadError = ref(''); // Error message to display when loading fails
 let lastErrorTime = 0;
 
-function isNearBottom(threshold = scrollThreshold) {
-    const scrollBottom = window.innerHeight + window.scrollY;
-    const docHeight = document.documentElement.scrollHeight;
-    return docHeight - scrollBottom <= threshold;
-}
-
 function isAtTop(threshold = 8) {
     return window.scrollY <= threshold;
-}
-
-/** After a page loads, scroll position is unchanged — no scroll event. Chain loads while still near the bottom. */
-function scheduleLoadMoreIfStillNearBottom() {
-    if (userView.value !== 'tweets') return;
-    if (isRestoringFeed.value) return;
-    void (async () => {
-        await nextTick();
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
-        if (isLoading.value || !hasMoreTweets.value) return;
-        if (lastErrorTime && Date.now() - lastErrorTime < 2000) return;
-        if (!isNearBottom()) return;
-        await loadMoreTweets();
-    })();
-}
-
-const loadMoreSentinel = ref<HTMLElement | null>(null);
-let loadMoreObserver: IntersectionObserver | null = null;
-
-function setupLoadMoreObserver() {
-    loadMoreObserver?.disconnect();
-    const el = loadMoreSentinel.value;
-    if (!el) return;
-    loadMoreObserver = new IntersectionObserver(
-        (entries) => {
-            if (!entries[0]?.isIntersecting) return;
-            if (userView.value !== 'tweets') return;
-            if (isLoading.value || !hasMoreTweets.value) return;
-            if (lastErrorTime && Date.now() - lastErrorTime < 2000) return;
-            if (isRestoringFeed.value) return;
-            void loadMoreTweets();
-        },
-        { root: null, rootMargin: '0px 0px 320px 0px', threshold: 0 },
-    );
-    loadMoreObserver.observe(el);
 }
 
 const SCROLL_TWEET_MAX_PAGES = 40
@@ -151,14 +109,12 @@ async function maybeScrollToDeepLinkedTweet() {
 }
 
 onMounted(() => {
-    nextTick(() => setupLoadMoreObserver());
     startFeedPolling();
     // Scrolling back to the top consumes pending tweets directly and drops the banner.
     window.addEventListener('scroll', onWindowScroll, { passive: true });
 });
 
 onUnmounted(() => {
-    loadMoreObserver?.disconnect();
     window.removeEventListener('scroll', onWindowScroll);
     hideBanner();
 });
@@ -289,9 +245,8 @@ async function loadTweetsWithMinimum(authorId: MimeiId) {
     const pinnedPromiseOuter = loadPinnedTweetsForUser(authorId);
 
     try {
-        // Keep loading a couple of pages for first paint, but do not let initial
-        // profile render chain many retry windows when nodes are slow.
-        const minTweets = 6;
+        // Match iOS: page beyond page 0 only if fewer than five regular tweets
+        // can render. Keep the existing bound on slow initial-load rounds.
         const maxInitialRounds = 3;
         let tweetsLoaded = 0;
         let round = 0;
@@ -352,6 +307,8 @@ async function loadTweetsWithMinimum(authorId: MimeiId) {
             tweetsLoaded += loadedPageSize;
             loadSucceeded = true;
 
+            pageNumber.value++;
+
             // If fewer tweets than the full page were returned there are no more pages.
             if (loadedPageSize < pageSize) {
                 console.log('Last page reached. Total loaded:', tweetsLoaded);
@@ -359,10 +316,18 @@ async function loadTweetsWithMinimum(authorId: MimeiId) {
                 break;
             }
 
-            pageNumber.value++;
             console.log('Loaded', tweetsLoaded, 'tweets so far. Next page:', pageNumber.value);
 
-            if (tweetsLoaded >= minTweets) {
+            await pinnedPromiseOuter;
+            const pinnedIds = new Set(pinnedTweets.value.map(tweet => tweet.mid));
+            const availableIds = new Set([...displayedTweets.value.map(tweet => tweet.mid), ...loadedCandidateIds]);
+            const regularCount = tweetStore.tweets.filter(tweet =>
+                availableIds.has(tweet.mid) && !pinnedIds.has(tweet.mid) &&
+                !tweetStore._deletedTweetIds.has(tweet.mid) && !isCommentTweet(tweet) &&
+                tweet.authorId === authorId && (!tweet.isPrivate || tweetStore.loginUser?.mid === authorId) &&
+                (!tweet.originalTweetId || tweet.originalTweet !== null)
+            ).length;
+            if (regularCount >= MINIMUM_PROFILE_TWEETS) {
                 break;
             }
         }
@@ -396,7 +361,6 @@ async function loadTweetsWithMinimum(authorId: MimeiId) {
         }
         isLoading.value = false;
         initialLoad.value = false;
-        scheduleLoadMoreIfStillNearBottom();
     }
 }
 
@@ -434,7 +398,6 @@ async function loadMoreTweets() {
             appendNewToDisplayed(pageCandidateIds);
         }
         isLoading.value = false;
-        scheduleLoadMoreIfStillNearBottom();
     }
 }
 
@@ -543,6 +506,20 @@ const loadedForUser = ref<string | null>(null);
 const userView = computed<'tweets' | 'bookmarks' | 'favorites'>(() => {
     const v = route.query.view
     return v === 'bookmarks' || v === 'favorites' ? v : 'tweets'
+});
+
+const feedList = ref<InstanceType<typeof TweetList> | null>(null);
+const pinnedList = ref<InstanceType<typeof TweetList> | null>(null);
+useTweetPagination({
+    key: () => loadedForUser.value ?? undefined,
+    enabled: () => isPageActive.value && route.name === 'UserPage' && userView.value === 'tweets' &&
+        !initialLoad.value && !isRestoringFeed.value && route.query.scrollTweet == null,
+    loading: () => isLoading.value,
+    canLoadMore: () => hasMoreTweets.value && (!lastErrorTime || Date.now() - lastErrorTime >= 2000),
+    regularCount: () => visibleDisplayedTweets.value.length,
+    rows: () => [...(pinnedList.value?.getRows() ?? []), ...(feedList.value?.getRows() ?? [])],
+    loadMore: loadMoreTweets,
+    profile: true,
 });
 
 const metaType = computed<'bookmark_list' | 'favorite_list'>(() =>
@@ -742,7 +719,6 @@ onBeforeRouteUpdate(async (to, from) => {
     await tryScrollToTweet(tid as MimeiId)
 });
 
-watch(displayedTweets, () => nextTick(() => setupLoadMoreObserver()), { flush: 'post' });
 </script>
 
 <template>
@@ -768,7 +744,7 @@ watch(displayedTweets, () => nextTick(() => setupLoadMoreObserver()), { flush: '
         <!-- Default: user's own tweets (pinned + chronological). -->
         <template v-else>
             <b v-if='visiblePinnedTweets.length > 0' style='color: #8899a6;'>&nbsp;&nbsp;{{ $t('profile.pinned') }}</b>
-            <TweetList :tweets="visiblePinnedTweets" />
+            <TweetList ref="pinnedList" :tweets="visiblePinnedTweets" />
             <hr v-if='visiblePinnedTweets.length > 0' />
             <b v-if='visiblePinnedTweets.length > 0' style='color: #8899a6;'>&nbsp;&nbsp;{{ $t('profile.tweets') }}</b>
             <Transition name="tweet-banner">
@@ -781,9 +757,8 @@ watch(displayedTweets, () => nextTick(() => setupLoadMoreObserver()), { flush: '
                 </div>
             </Transition>
             <div :class="{ 'feed-restoring': isRestoringFeed }">
-                <TweetList :tweets="visibleDisplayedTweets" />
+                <TweetList ref="feedList" :tweets="visibleDisplayedTweets" />
             </div>
-            <div ref="loadMoreSentinel" class="load-more-sentinel" aria-hidden="true" />
             <div v-if='isLoading && !initialLoad' class='tweet-feed-loading-fixed'>
                 <LoadingSpinner size="sm" />
                 <span v-if="!retryMessage" class="small" style="color: #8899a6;">{{ $t('common.loading') }}</span>
@@ -865,12 +840,6 @@ watch(displayedTweets, () => nextTick(() => setupLoadMoreObserver()), { flush: '
 .tweet-banner-leave-to {
     opacity: 0;
     transform: translateX(-50%) translateY(-10px);
-}
-
-.load-more-sentinel {
-    width: 100%;
-    height: 1px;
-    pointer-events: none;
 }
 
 /* While paging in content to reach a saved scroll offset (deep reload / author

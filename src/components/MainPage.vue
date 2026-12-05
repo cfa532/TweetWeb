@@ -1,5 +1,5 @@
 <script setup lang='ts'>
-import { computed, onMounted, onActivated, onDeactivated, ref, onUnmounted, watch, nextTick, type Ref } from 'vue';
+import { computed, onMounted, onActivated, onDeactivated, ref, onUnmounted, watch } from 'vue';
 defineOptions({ name: 'MainPage' })
 import { useRouter, useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -8,6 +8,7 @@ import { AppHeader } from '@/views';
 import { LoadingSpinner, PageLayout, TweetList, UserAvatar } from '@/components';
 import { isWeChatBrowser } from '@/lib';
 import { useScrollRestore } from '@/composables/useScrollRestore';
+import { TWEET_PAGE_SIZE, useTweetPagination } from '@/composables/useTweetPagination';
 import { useFeedPendingCount } from '@/composables/useFeedPendingCount';
 import { consumeMainFeedOpening, startFeedPolling } from '@/composables/useFeedPolling';
 
@@ -30,10 +31,9 @@ const pendingBannerText = computed(() => t(
 const isLoading = ref(false);
 const showLoadMoreSpinner = ref(false);
 const retryMessage = ref('');
-const scrollThreshold = 200; // Distance from bottom to trigger load
 const initialLoad = ref(true);
 const pageNumber = ref(0);
-const pageSize = 5; // Using the same TWEET_COUNT constant from tweetStore
+const pageSize = TWEET_PAGE_SIZE;
 const hasMoreTweets = ref(true); // Flag to track if more tweets are available
 const loadError = ref(''); // Error message to display when loading fails
 let lastErrorTime = 0;
@@ -93,48 +93,8 @@ function clearLoadMoreSpinnerDelay() {
     showLoadMoreSpinner.value = false;
 }
 
-function isNearBottom(threshold = scrollThreshold) {
-    const scrollBottom = window.innerHeight + window.scrollY;
-    const docHeight = document.documentElement.scrollHeight;
-    return docHeight - scrollBottom <= threshold;
-}
-
 function isAtTop(threshold = 8) {
     return window.scrollY <= threshold;
-}
-
-/** After a page loads, the scroll position does not change — no scroll event fires. Chain loads while the user is still near the bottom. */
-function scheduleLoadMoreIfStillNearBottom() {
-    if (isRestoringFeed.value) return;
-    void (async () => {
-        await nextTick();
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
-        if (isLoading.value || !hasMoreTweets.value) return;
-        if (lastErrorTime && Date.now() - lastErrorTime < 2000) return;
-        if (!isNearBottom()) return;
-        await loadMoreTweets();
-    })();
-}
-
-const loadMoreSentinel = ref<HTMLElement | null>(null);
-let loadMoreObserver: IntersectionObserver | null = null;
-
-function setupLoadMoreObserver() {
-    loadMoreObserver?.disconnect();
-    const el = loadMoreSentinel.value;
-    if (!el) return;
-    loadMoreObserver = new IntersectionObserver(
-        (entries) => {
-            if (!entries[0]?.isIntersecting) return;
-            if (isLoading.value || !hasMoreTweets.value) return;
-            if (lastErrorTime && Date.now() - lastErrorTime < 2000) return;
-            if (isRestoringFeed.value) return;
-            void loadMoreTweets();
-        },
-        { root: null, rootMargin: '0px 0px 320px 0px', threshold: 0 },
-    );
-    loadMoreObserver.observe(el);
 }
 
 async function loadMoreTweets() {
@@ -202,7 +162,6 @@ async function loadMoreTweets() {
     } finally {
         clearLoadMoreSpinnerDelay();
         isLoading.value = false;
-        scheduleLoadMoreIfStillNearBottom();
     }
 }
 
@@ -266,7 +225,6 @@ onMounted(async () => {
     }
     await restoreAfterLoad();
     await consumeShowNewQuery();
-    nextTick(() => setupLoadMoreObserver());
 
     // App-wide poll for new following tweets (5 min). Singleton — also started by
     // UserPage, so the banner stays current on either the main feed or a profile.
@@ -301,7 +259,6 @@ onActivated(() => {
 });
 
 onUnmounted(() => {
-    loadMoreObserver?.disconnect();
     clearLoadMoreSpinnerDelay();
     window.removeEventListener('scroll', onWindowScroll);
     hideBanner();
@@ -417,7 +374,16 @@ watch(() => tweetStore.tweets.length, (newLen, oldLen) => {
     }
 });
 
-watch(displayedTweets, () => nextTick(() => setupLoadMoreObserver()), { flush: 'post' });
+const feedList = ref<InstanceType<typeof TweetList> | null>(null);
+useTweetPagination({
+    key: () => tweetStore.loginUser?.mid,
+    enabled: () => isPageActive.value && route.name === 'main' && !initialLoad.value && !isRestoringFeed.value,
+    loading: () => isLoading.value,
+    canLoadMore: () => hasMoreTweets.value && (!lastErrorTime || Date.now() - lastErrorTime >= 2000),
+    regularCount: () => displayedTweets.value.length,
+    rows: () => feedList.value?.getRows() ?? [],
+    loadMore: loadMoreTweets,
+});
 </script>
 
 <template>
@@ -441,9 +407,8 @@ watch(displayedTweets, () => nextTick(() => setupLoadMoreObserver()), { flush: '
             </div>
         </Transition>
         <div :class="{ 'feed-restoring': isRestoringFeed }">
-            <TweetList :tweets="displayedTweets" />
+            <TweetList ref="feedList" :tweets="displayedTweets" />
         </div>
-        <div ref="loadMoreSentinel" class="load-more-sentinel" aria-hidden="true" />
         <div v-if='showLoadMoreSpinner && isLoading && !initialLoad' class='tweet-feed-loading-fixed'>
             <LoadingSpinner size="sm" />
             <span v-if="!retryMessage" class="small" style="color: #8899a6;">{{ $t('common.loading') }}</span>
@@ -524,12 +489,6 @@ watch(displayedTweets, () => nextTick(() => setupLoadMoreObserver()), { flush: '
 .tweet-banner-leave-to {
     opacity: 0;
     transform: translateX(-50%) translateY(-10px);
-}
-
-.load-more-sentinel {
-    width: 100%;
-    height: 1px;
-    pointer-events: none;
 }
 
 /* While paging in content to reach a saved scroll offset (deep reload), keep the

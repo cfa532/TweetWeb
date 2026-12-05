@@ -14,6 +14,12 @@ const props = defineProps({
     parentTweet: { type: Object as PropType<Tweet>, default: undefined },
 })
 
+const feedContainer = ref<HTMLElement | null>(null)
+defineExpose({
+    // Only top-level rows belong to pagination; quoted tweets are inside a row.
+    getRows: () => Array.from(feedContainer.value?.children ?? []) as HTMLElement[],
+})
+
 const { setTweetElement, setMediaElement, getMediaLoadState } = useTweetMediaLoadingCoordinator(toRef(props, 'tweets'))
 type TweetRowRef = Element | ComponentPublicInstance | null
 
@@ -46,7 +52,7 @@ onUnmounted(() => window.removeEventListener('scroll', onWindowScroll))
 </script>
 
 <template>
-    <div class="feed-container">
+    <div ref="feedContainer" class="feed-container">
         <div
             v-for="tweet in props.tweets"
             :key="tweet.mid"
