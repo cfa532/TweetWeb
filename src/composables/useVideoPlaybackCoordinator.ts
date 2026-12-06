@@ -13,7 +13,7 @@ import { ref } from 'vue'
  *  - When the primary ends, the next sibling in the same tweet plays,
  *    then advances to the next visible video in the feed.
  *  - After all eligible visible videos finish, starts another playback cycle.
- *  - Debounces selection during scroll to avoid rapid switching.
+ *  - Coalesces scroll selection without deferring offscreen stops indefinitely.
  *  - Exposes primary health so the media-loading coordinator can defer
  *    offscreen preloads until the primary is buffered enough to play.
  */
@@ -41,10 +41,12 @@ interface VideoEntry {
   el: HTMLVideoElement
   /** The outer wrapper div used for IntersectionObserver measurements */
   wrapper: HTMLElement
-  /** Last known intersection ratio (0-1) */
+  /** Detail videos measure their media, while feeds measure the tweet card. */
+  visibilityElement?: HTMLElement
+  /** Whether this instance participates in automatic selection. */
+  autoplay: boolean
+  /** Observer intersection includes clipping by scrollable ancestors. */
   ratio: number
-  /** Last known boundingClientRect.top */
-  top: number
   /** Optional callback when primary status changes */
   onPrimaryChange?: PrimaryChangeCallback
 }
@@ -79,8 +81,17 @@ if (typeof window !== 'undefined') {
 }
 
 /** Register a video with the coordinator. Call from onMounted. */
-export function registerVideo(el: HTMLVideoElement, wrapper: HTMLElement, onPrimaryChange?: PrimaryChangeCallback) {
-  registry.set(el, { el, wrapper, ratio: 0, top: Infinity, onPrimaryChange })
+export function registerVideo(
+  el: HTMLVideoElement,
+  wrapper: HTMLElement,
+  onPrimaryChange?: PrimaryChangeCallback,
+  options: { visibilityElement?: HTMLElement; autoplay?: boolean } = {},
+) {
+  registry.set(el, {
+    el, wrapper, onPrimaryChange, ratio: 0,
+    visibilityElement: options.visibilityElement,
+    autoplay: options.autoplay ?? true,
+  })
   setupObserver(el, wrapper)
   // Consider this video immediately — embedded/quote-tweet videos mount late
   // (after the quoted tweet resolves) and would otherwise wait for an
@@ -134,16 +145,10 @@ const observers = new Map<HTMLVideoElement, IntersectionObserver>()
 function setupObserver(el: HTMLVideoElement, wrapper: HTMLElement) {
   const observer = new IntersectionObserver(
     (entries) => {
-      for (const entry of entries) {
-        const reg = registry.get(el)
-        if (reg) {
-          reg.ratio = entry.intersectionRatio
-          reg.top = entry.boundingClientRect.top
-        }
+      const current = registry.get(el)
+      if (current) {
+        for (const entry of entries) current.ratio = entry.intersectionRatio
       }
-      // Promote/demote decisions live in selectPrimary (which reads fresh tweet
-      // geometry); the observer just keeps the wrapper cache current and kicks
-      // a (debounced) re-evaluation.
       scheduleSelection()
     },
     { threshold: [0, 0.25, 0.5, 0.75, 1.0] }
@@ -153,13 +158,17 @@ function setupObserver(el: HTMLVideoElement, wrapper: HTMLElement) {
 }
 
 function scheduleSelection() {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(selectPrimary, DEBOUNCE_MS)
+  // Continuous scrolling must not postpone an offscreen video's demotion forever.
+  if (debounceTimer) return
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null
+    selectPrimary()
+  }, DEBOUNCE_MS)
 }
 
-/** Find the .tweet-container ancestor for a registry entry */
+/** Detail uses its media wrapper; feeds use their stable tweet container. */
 function getTweetContainer(entry: VideoEntry): HTMLElement | null {
-  return entry.wrapper?.closest('.tweet-container') as HTMLElement | null
+  return entry.visibilityElement ?? (entry.wrapper.closest('.tweet-container') as HTMLElement | null)
 }
 
 /** Fresh viewport intersection ratio (0-1) for an element, straight from layout.
@@ -195,7 +204,7 @@ function visibleCandidates(): VideoEntry[] {
     // Hard guard: the video's own wrapper must still intersect the viewport,
     // otherwise a tall tweet that is in view but whose media grid scrolled past
     // could be promoted.
-    if (entry.ratio <= 0) continue
+    if (!entry.autoplay || entry.ratio <= 0 || viewportRatioFor(entry.wrapper) <= 0) continue
     const info = tweetVisibility(entry)
     if (!info) continue
     if (info.ratio < MIN_VISIBLE_RATIO) continue
@@ -220,7 +229,7 @@ function selectPrimary() {
     const current = registry.get(primaryVideo)
     if (current && !finishedVideos.has(current.el)) {
       const tweetRatio = tweetVisibility(current)?.ratio ?? 0
-      if (tweetRatio >= MIN_VISIBLE_RATIO) {
+      if (tweetRatio >= MIN_VISIBLE_RATIO && current.ratio > 0 && viewportRatioFor(current.wrapper) > 0) {
         return // still mostly visible — keep playing
       }
       // Dropped below the visibility threshold: stop and select another video.
@@ -255,27 +264,16 @@ function selectPrimary() {
 
 /** Try to autoplay a video element (muted for browser autoplay policy) */
 function autoplayElement(el: HTMLVideoElement) {
-  if (!el.paused) return
-  if (el.ended) return
+  if (primaryVideo !== el || !el.paused || el.ended) return
   if (el.readyState >= 1) {
     el.play().catch(() => {
-      // Autoplay fallback for browsers that block unmuted autoplay.
+      // A rejected play promise can settle after scrolling selected another video.
+      if (primaryVideo !== el) return
       el.muted = true
       el.play().catch(() => {})
     })
   } else {
-    el.addEventListener(
-      'loadedmetadata',
-      () => {
-        if (primaryVideo === el) {
-          el.play().catch(() => {
-            el.muted = true
-            el.play().catch(() => {})
-          })
-        }
-      },
-      { once: true }
-    )
+    el.addEventListener('loadedmetadata', () => autoplayElement(el), { once: true })
   }
 }
 

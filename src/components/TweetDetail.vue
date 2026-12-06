@@ -20,9 +20,7 @@ const route = useRoute();
 const router = useRouter();
 const tweetStore = useTweetStore()
 
-// Tells descendant VideoJS components to skip the feed playback coordinator
-// gating — embedded quote-tweet videos on this page need to load eagerly
-// instead of waiting for the coordinator's 50%-visible threshold.
+// Detail videos load eagerly while VideoJS coordinates playback across the page.
 provide('isInTweetDetailPage', true)
 
 const tweetId = computed(()=>route.params.tweetId as MimeiId)

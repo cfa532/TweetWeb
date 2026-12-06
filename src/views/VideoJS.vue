@@ -120,9 +120,7 @@ const controls = computed(()=>{
   return props.media.downloadable==false ? "nodownload" : undefined
 })
 
-// TweetDetail provides this so embedded quote-tweet videos don't get
-// gated by the feed playback coordinator (which can leave them stuck on
-// the spinner if the embedded box never reaches the 50%-visible threshold).
+// Detail rendering keeps eager loading and native controls instead of feed UI.
 const isInTweetDetailPage = inject<boolean>('isInTweetDetailPage', false);
 
 // Detect if this video is being displayed in a tweet list context
@@ -136,6 +134,10 @@ const isInTweetList = computed(() => {
   const isInList = tweetContainer && !tweetContainer.closest('.card-body')?.closest('.comment');
   return isInList;
 });
+
+// Detail keeps eager loading and native controls, but shares playback ownership
+// with its embedded tweets instead of autoplaying every player independently.
+const isPlaybackCoordinated = computed(() => isInTweetDetailPage || !!isInTweetList.value);
 
 // Pre-size wrapper in detail/modal; in feed, .media-attachments already sets aspect-ratio — a second
 // ratio here letterboxes (black band) under the video.
@@ -248,11 +250,12 @@ function markVideoBuffering() {
   consecutiveAdvanceTicks = 0;
 }
 
-function playFeedPrimaryVideo(videoElement: HTMLVideoElement) {
-  if (!isInTweetList.value || !isCoordinatorPrimary(videoElement) || videoElement.ended) return;
+function playCoordinatedVideo(videoElement: HTMLVideoElement) {
+  if (!isPlaybackCoordinated.value || !isCoordinatorPrimary(videoElement) || videoElement.ended) return;
   markMediaLoadRequested();
   requestPlay(videoElement);
   videoElement.play().catch(() => {
+    if (!isCoordinatorPrimary(videoElement)) return;
     videoElement.muted = true;
     videoElement.play().catch(() => {
       isBuffering.value = false;
@@ -267,7 +270,7 @@ function playFeedPrimaryVideo(videoElement: HTMLVideoElement) {
 // Only the current primary reports; the guard makes a demoted instance a no-op.
 function reportPrimaryHealth(healthy: boolean) {
   const el = video.value;
-  if (!el || !isInTweetList.value || !isCoordinatorPrimary(el)) return;
+  if (!el || !isPlaybackCoordinated.value || !isCoordinatorPrimary(el)) return;
   setPrimaryVideoHealthy(el, healthy);
 }
 
@@ -596,6 +599,8 @@ onMounted(() => {
 
         // Add play/pause event listeners to track state
         video.value.addEventListener('play', () => {
+          // Native detail controls must claim the same ownership as feed taps.
+          if (isInTweetDetailPage && !video.value.paused) requestPlay(video.value);
           isPlaying.value = true;
           hasUserPausedInFeed.value = false;
           showPlayOverlay.value = false;
@@ -803,8 +808,8 @@ onMounted(() => {
           }
         }
         
-        // Register with video playback coordinator for single-video-at-a-time in tweet list
-        if (isInTweetList.value) {
+        // Coordinate detail attachments and embedded tweets without changing their loading mode.
+        if (isPlaybackCoordinated.value) {
           const onPrimaryChange: PrimaryChangeCallback = (isPrimary) => {
             if (isPrimary) {
               markMediaLoadRequested();
@@ -834,7 +839,7 @@ onMounted(() => {
                 setupHLS();
                 return;
               }
-              if (isRegularVideo.value && !regularVideoActive.value) {
+              if (isInTweetList.value && isRegularVideo.value && !regularVideoActive.value) {
                 // First time becoming primary: mount the <source>, attach
                 // listeners, then call .load() to kick off buffering.
                 regularVideoActive.value = true;
@@ -848,7 +853,7 @@ onMounted(() => {
               }
               if (hls) {
                 hls.startLoad(-1);
-                playFeedPrimaryVideo(video.value);
+                playCoordinatedVideo(video.value);
               }
             } else {
               coordinatorAutoplayPending.value = false;
@@ -859,7 +864,9 @@ onMounted(() => {
               }
             }
           };
-          registerVideo(video.value, vdiv.value, onPrimaryChange);
+          registerVideo(video.value, vdiv.value, onPrimaryChange, isInTweetDetailPage
+            ? { visibilityElement: vdiv.value, autoplay: !!props.autoplay }
+            : {});
         }
       }
   
@@ -1201,20 +1208,20 @@ function setupHLSWithJS(videoElement: HTMLVideoElement, setupToken: number) {
           isBuffering.value = false;
         }
         failedFragments.clear();
-        if (isInTweetList.value && isCoordinatorPrimary(videoElement)) {
+        if (isPlaybackCoordinated.value && isCoordinatorPrimary(videoElement)) {
           pendingUserPlayRequest = false;
-          playFeedPrimaryVideo(videoElement);
+          playCoordinatedVideo(videoElement);
           return;
         }
         if (props.autoplay || pendingUserPlayRequest) {
           pendingUserPlayRequest = false;
-          if (isInTweetList.value) {
+          if (isPlaybackCoordinated.value) {
             if (!isCoordinatorPrimary(videoElement)) {
               isBuffering.value = false;
               coordinatorAutoplayPending.value = false;
               return;
             }
-            playFeedPrimaryVideo(videoElement);
+            playCoordinatedVideo(videoElement);
             return;
           }
           videoElement.play().catch(() => {
@@ -1452,7 +1459,7 @@ function setupRegularVideo() {
   // Add canplay event and start playing if autoplay is enabled
   videoElement.addEventListener('canplay', () => {
     syncVideoReadyState();
-    if (props.autoplay && !isInTweetList.value) {
+    if (props.autoplay && !isPlaybackCoordinated.value) {
       videoElement.play().catch(() => {
         // Autoplay blocked — drop back to the centered play overlay.
         showPlayOverlay.value = true;
@@ -1467,7 +1474,7 @@ function setupRegularVideo() {
   window.requestAnimationFrame(syncVideoReadyState);
 
   // Try to play immediately if autoplay is enabled
-  if (props.autoplay && !isInTweetList.value) {
+  if (props.autoplay && !isPlaybackCoordinated.value) {
     videoElement.play().catch(() => {
       // Autoplay blocked — clear the spinner so the user sees the play
       // overlay instead of an indefinite loading state.
@@ -1665,7 +1672,7 @@ function fallbackToProgressiveVideo(videoElement: HTMLVideoElement) {
       }, { once: true });
       
       // Try to play the video
-      if (props.autoplay && !isInTweetList.value) {
+      if (props.autoplay && !isPlaybackCoordinated.value) {
         videoElement.play().catch(error => {
           console.log('Autoplay failed for progressive video:', error);
         });
@@ -1951,6 +1958,7 @@ function handlePlayOverlayClick(event: Event) {
   event.stopPropagation();
   event.preventDefault();
   if (video.value) {
+    if (isInTweetDetailPage && !isPlaying.value) requestPlay(video.value);
     if (isHLS.value && !isHLSInitialized) {
       // Lazy-init HLS in feed and immediately request play once manifest is ready.
       pendingUserPlayRequest = true;
@@ -2000,7 +2008,7 @@ function handleVisibilityChange() {
   // visible primary, mediaLoadState never changed, so the watcher that normally
   // (re)sets up HLS cannot fire — re-acquire here or the element sits without
   // a player while it is still the one the coordinator wants playing.
-  if (!isInTweetList.value || !video.value || !isHLS.value) return;
+  if (!isPlaybackCoordinated.value || !video.value || !isHLS.value) return;
   if (isHLSInitialized && hls) return;
   if (props.mediaLoadState !== 'visible' || !isCoordinatorPrimary(video.value)) return;
   isBuffering.value = true;
@@ -2011,6 +2019,7 @@ function handleVisibilityChange() {
 // Request fullscreen for video
 async function requestFullscreen() {
   if (!video.value) return;
+  if (isInTweetDetailPage) requestPlay(video.value);
 
   // Lock the current HLS quality level before the player resizes.
   // capLevelToPlayerSize would otherwise trigger an immediate quality switch
@@ -2330,14 +2339,14 @@ async function handleHLSFatalError(data: any, sourceName: string, currentUrl: st
         // Reset media error recovery counter on successful retry
         mediaErrorRecoveryCount = 0;
         lastMediaErrorTime = 0;
-        if (isInTweetList.value && isCoordinatorPrimary(videoElement)) {
+        if (isPlaybackCoordinated.value && isCoordinatorPrimary(videoElement)) {
           pendingUserPlayRequest = false;
-          playFeedPrimaryVideo(videoElement);
+          playCoordinatedVideo(videoElement);
           return;
         }
         if (props.autoplay || pendingUserPlayRequest) {
           pendingUserPlayRequest = false;
-          if (isInTweetList.value) {
+          if (isPlaybackCoordinated.value) {
             if (!isCoordinatorPrimary(videoElement)) return;
             requestPlay(videoElement);
           }
@@ -2438,7 +2447,7 @@ function stopVideo() {
           ref="video"
           class="video"
           :class="{'video-portrait': isPortrait, 'hardware-accelerated': supportsHardwareAcceleration}"
-          :autoplay="props.autoplay && !isInTweetList"
+          :autoplay="props.autoplay && !isPlaybackCoordinated"
           :controls="showControls"
           :controlslist="showControls ? controls : undefined"
           :preload="videoPreload"
