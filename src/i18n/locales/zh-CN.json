@@ -261,6 +261,7 @@
     "fullscreen": "进入全屏",
     "play": "播放",
     "pause": "暂停",
+    "seek": "视频进度",
     "previousTrack": "上一首",
     "nextTrack": "下一首"
   },

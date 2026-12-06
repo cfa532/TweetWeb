@@ -261,6 +261,7 @@
     "fullscreen": "Enter fullscreen",
     "play": "Play",
     "pause": "Pause",
+    "seek": "Video progress",
     "previousTrack": "Previous track",
     "nextTrack": "Next track"
   },

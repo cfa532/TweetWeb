@@ -772,8 +772,8 @@ async function handleDocumentClick(event: MouseEvent, doc: MimeiFileType) {
 }
 .quote-preview-author :deep(img) {
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   object-fit: cover;
 }

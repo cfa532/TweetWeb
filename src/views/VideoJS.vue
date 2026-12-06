@@ -42,6 +42,8 @@ const video = ref();
 const coverCanvas = ref<HTMLCanvasElement | null>(null);
 const hasCoverFrame = ref(false);
 const isPlaying = ref(false);
+const feedControlsVisible = ref(false);
+let feedControlsHideTimer: ReturnType<typeof setTimeout> | undefined;
 const isPortrait = ref(false);
 const autoplayBlocked = ref(false);
 const showPlayOverlay = ref(!props.autoplay); // Don't show overlay initially if autoplay is enabled
@@ -106,7 +108,8 @@ const showControls = computed(() =>
 )
 
 const canShowPausedOverlays = computed(() => {
-  return !isFullscreenActive.value && // Native controls handle play in fullscreen
+  return !(isInTweetList.value && feedControlsVisible.value) &&
+    !isFullscreenActive.value && // Native controls handle play in fullscreen
     !showVideoError.value &&
     !(autoplayBlocked.value && props.autoplay) &&
     !isPlaying.value &&
@@ -153,6 +156,8 @@ const videoWrapperStyle = computed(() => {
 });
 
 const timeRemainingText = ref('0:00');
+const playbackTime = ref(0);
+const playbackDuration = ref(0);
 const {
   isFeedVideoMuted,
   setFeedVideoMuted,
@@ -170,13 +175,13 @@ const showFeedTimeRemaining = computed(
     !isMobile &&
     isInTweetList.value &&
     !isFullscreenActive.value &&
-    isSoleMediaInGrid.value &&
+    (feedControlsVisible.value || isSoleMediaInGrid.value) &&
     !isAudio &&
     !showVideoError.value &&
     timeRemainingText.value !== '0:00',
 );
 
-const showFeedMuteButton = computed(
+const showFeedControls = computed(
   () =>
     !isMobile &&
     isInTweetList.value &&
@@ -185,14 +190,6 @@ const showFeedMuteButton = computed(
     !showVideoError.value,
 );
 
-const showFeedFullscreenButton = computed(
-  () =>
-    !isMobile &&
-    showFeedMuteButton.value &&
-    hasUserPausedInFeed.value &&
-    !isPlaying.value,
-);
-const hasUserPausedInFeed = ref(false);
 const hasCurrentFrame = computed(() => {
   const el = video.value;
   if (!el) return false;
@@ -299,6 +296,8 @@ function updateTimeRemaining() {
   if (!el) return;
   const d = el.duration;
   const t = el.currentTime;
+  playbackTime.value = t;
+  playbackDuration.value = Number.isFinite(d) && d > 0 ? d : 0;
   if (!Number.isFinite(d) || d <= 0) {
     timeRemainingText.value = '0:00';
     return;
@@ -307,6 +306,38 @@ function updateTimeRemaining() {
   const minutes = Math.floor(remaining / 60);
   const seconds = Math.floor(remaining % 60);
   timeRemainingText.value = `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function clearFeedControlsHideTimer() {
+  clearTimeout(feedControlsHideTimer);
+  feedControlsHideTimer = undefined;
+}
+
+function scheduleFeedControlsHide() {
+  clearFeedControlsHideTimer();
+  if (!feedControlsVisible.value) return;
+  feedControlsHideTimer = setTimeout(() => {
+    feedControlsVisible.value = false;
+    feedControlsHideTimer = undefined;
+  }, 2000);
+}
+
+function revealFeedControls() {
+  feedControlsVisible.value = true;
+  scheduleFeedControlsHide();
+}
+
+function startFeedSeek(event: PointerEvent) {
+  // Keep the slider mounted until the drag ends, even outside its bounds.
+  clearFeedControlsHideTimer();
+  (event.currentTarget as HTMLInputElement).setPointerCapture(event.pointerId);
+}
+
+function handleFeedSeek(event: Event) {
+  if (!video.value || playbackDuration.value <= 0) return;
+  // Seeking must preserve whether the user is playing or paused.
+  video.value.currentTime = (event.target as HTMLInputElement).valueAsNumber;
+  updateTimeRemaining();
 }
 
 function handleMuteOverlayClick(event: Event) {
@@ -325,12 +356,6 @@ function handleMuteOverlayClick(event: Event) {
 function handleFullscreenOverlayClick(event: Event) {
   event.stopPropagation();
   event.preventDefault();
-  if (isHLS.value && !isHLSInitialized) {
-    pendingUserPlayRequest = true;
-    isBuffering.value = true;
-    showVideoError.value = false;
-    setupHLS();
-  }
   requestFullscreen();
 }
 
@@ -602,7 +627,6 @@ onMounted(() => {
           // Native detail controls must claim the same ownership as feed taps.
           if (isInTweetDetailPage && !video.value.paused) requestPlay(video.value);
           isPlaying.value = true;
-          hasUserPausedInFeed.value = false;
           showPlayOverlay.value = false;
           // Only show spinner if the video doesn't already have enough buffered data.
           // If it was preloaded, readyState >= HAVE_FUTURE_DATA means playback can
@@ -651,20 +675,11 @@ onMounted(() => {
           clearCoverFrame();
         });
         video.value.addEventListener('canplaythrough', syncVideoReadyState);
-        video.value.addEventListener('pause', (event: Event) => {
+        video.value.addEventListener('pause', () => {
           isPlaying.value = false;
           isBuffering.value = false;
           coordinatorAutoplayPending.value = false;
           updateTimeRemaining();
-          if (
-            isInTweetList.value &&
-            event.isTrusted &&
-            video.value &&
-            video.value.currentTime > 0 &&
-            !video.value.ended
-          ) {
-            hasUserPausedInFeed.value = true;
-          }
           // Don't show overlay if autoplay is enabled (use native controls)
           if (!props.autoplay) {
             showPlayOverlay.value = true;
@@ -947,6 +962,7 @@ watch(() => props.mediaLoadState, (state) => {
 
 onUnmounted(() => {
   isUnmounting = true;
+  clearFeedControlsHideTimer();
   // The router outlives this player; release its closure so destroyed players
   // are not retained or stopped again on every subsequent navigation.
   removeRouteGuard?.();
@@ -1819,6 +1835,14 @@ function handleVideoTap(event: Event) {
   // Don't intercept — let the event fall through to the video element.
   if (isFullscreenActive.value) return;
 
+  // Desktop feed taps reveal controls without changing playback.
+  if (!isMobile && isInTweetList.value) {
+    event.preventDefault();
+    event.stopPropagation();
+    revealFeedControls();
+    return;
+  }
+
   // Mobile: any tap that reaches this handler means the user tapped the video
   // area (not an overlay control, which intercepts its own touches via DOM
   // order). Always open device fullscreen.
@@ -1957,6 +1981,7 @@ async function playAfterFullscreen() {
 function handlePlayOverlayClick(event: Event) {
   event.stopPropagation();
   event.preventDefault();
+  if (!isMobile && isInTweetList.value) revealFeedControls();
   if (video.value) {
     if (isInTweetDetailPage && !isPlaying.value) requestPlay(video.value);
     if (isHLS.value && !isHLSInitialized) {
@@ -1964,14 +1989,14 @@ function handlePlayOverlayClick(event: Event) {
       pendingUserPlayRequest = true;
       isBuffering.value = true;
       showVideoError.value = false;
+      if (!isMobile && isInTweetList.value) requestPlay(video.value);
       setupHLS();
       return;
     }
     if (isPlaying.value) {
       video.value.pause();
     } else {
-      // Play inline on all platforms — fullscreen is triggered by tapping
-      // the video area (handleVideoTap), not the play button.
+      // Play inline; mobile video-area taps and desktop controls open fullscreen.
       if (video.value.ended || video.value.currentTime >= video.value.duration) {
         video.value.currentTime = 0;
       }
@@ -2058,12 +2083,12 @@ async function requestFullscreen() {
     } else if ((video.value as any).webkitEnterFullscreen) {
       // Last resort: iOS native fullscreen — causes a native-player reload.
       (video.value as any).webkitEnterFullscreen();
-    } else if (video.value.paused) {
+    } else if ((isMobile || !isInTweetList.value) && video.value.paused) {
       video.value.play().catch(() => {});
     }
   } catch (error) {
     console.log('VideoJS: Fullscreen failed:', error);
-    if (video.value?.paused) {
+    if ((isMobile || !isInTweetList.value) && video.value?.paused) {
       video.value.play().catch(() => {});
     }
   }
@@ -2079,6 +2104,12 @@ function handleFullscreenChange() {
   );
 
   isFullscreenActive.value = fs;
+
+  // Desktop feed fullscreen transitions only change presentation, never playback.
+  if (!isMobile && isInTweetList.value) {
+    applyCurrentFeedMutedState();
+    return;
+  }
 
   if (!fs && video.value) {
     video.value.pause();
@@ -2457,6 +2488,8 @@ function stopVideo() {
           x5-video-player-type="h5"
           x5-video-player-fullscreen="true"
           @loadedmetadata="checkVideoOrientation"
+          @durationchange="updateTimeRemaining"
+          @emptied="updateTimeRemaining"
           @contextmenu="disableRightClick"
         >
             <!-- For regular videos only - HLS videos are handled by HLS.js.
@@ -2510,46 +2543,84 @@ function stopVideo() {
         </div>
       </div>
 
-      <!-- Mute / fullscreen shortcut buttons for feed -->
-      <button
-        v-if="showFeedMuteButton"
-        class="feed-mute-button"
-        type="button"
-        :aria-label="isMuted ? $t('media.unmute') : $t('media.mute')"
-        @click="handleMuteOverlayClick"
-        @touchend.prevent="handleMuteOverlayClick"
-      >
-        <svg v-if="isMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-          <line x1="23" y1="9" x2="17" y2="15"></line>
-          <line x1="17" y1="9" x2="23" y2="15"></line>
-        </svg>
-        <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
-        </svg>
-      </button>
-
-      <button
-        v-if="showFeedFullscreenButton"
-        class="fullscreen-overlay-button"
-        type="button"
-        :aria-label="$t('media.fullscreen')"
-        @click="handleFullscreenOverlayClick"
-        @touchend.prevent="handleFullscreenOverlayClick"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
-        </svg>
-      </button>
-
       <div
-        v-if="showFeedTimeRemaining"
-        class="feed-video-time-remaining"
-        aria-hidden="true"
+        v-if="showFeedControls"
+        class="feed-video-controls"
+        :class="{ expanded: feedControlsVisible }"
+        @click.capture="scheduleFeedControlsHide"
+        @keydown="scheduleFeedControlsHide"
+        @click.stop
+        @touchstart.stop
+        @touchmove.stop
+        @touchend.stop
       >
-        {{ timeRemainingText }}
+        <input
+          v-if="feedControlsVisible"
+          class="feed-video-progress"
+          type="range"
+          min="0"
+          :max="playbackDuration"
+          step="any"
+          :value="playbackTime"
+          :disabled="playbackDuration <= 0"
+          :aria-label="$t('media.seek')"
+          @pointerdown="startFeedSeek"
+          @lostpointercapture="scheduleFeedControlsHide"
+          @input="handleFeedSeek"
+        />
+        <button
+          v-if="feedControlsVisible"
+          class="feed-play-button"
+          type="button"
+          :aria-label="isPlaying ? $t('media.pause') : $t('media.play')"
+          @click="handlePlayOverlayClick"
+          @touchend.prevent="handlePlayOverlayClick"
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path v-if="isPlaying" d="M6 5h4v14H6zM14 5h4v14h-4z" />
+            <path v-else d="M8 5v14l11-7z" />
+          </svg>
+        </button>
+
+        <div
+          v-if="showFeedTimeRemaining"
+          class="feed-video-time-remaining"
+          aria-hidden="true"
+        >
+          {{ timeRemainingText }}
+        </div>
+
+        <button
+          class="feed-mute-button"
+          type="button"
+          :aria-label="isMuted ? $t('media.unmute') : $t('media.mute')"
+          @click="handleMuteOverlayClick"
+          @touchend.prevent="handleMuteOverlayClick"
+        >
+          <svg v-if="isMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
+          <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+        </button>
+
+        <button
+          v-if="feedControlsVisible"
+          class="fullscreen-overlay-button"
+          type="button"
+          :aria-label="$t('media.fullscreen')"
+          @click="handleFullscreenOverlayClick"
+          @touchend.prevent="handleFullscreenOverlayClick"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+          </svg>
+        </button>
       </div>
     </div>
   </div>
@@ -2919,31 +2990,67 @@ function stopVideo() {
   height: 18px;
 }
 
-.fullscreen-overlay-button {
+.feed-video-controls {
   position: absolute;
-  right: 12px;
-  bottom: 60px;
-  width: 40px;
-  height: 40px;
-  border: 2px solid rgba(255, 255, 255, 0.6);
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.65);
-  color: #fff;
+  inset: auto 0 0;
+  z-index: 21;
+  min-height: 54px;
+  pointer-events: none;
+}
+
+.feed-video-controls button {
+  pointer-events: auto;
+}
+
+.feed-video-controls.expanded {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  color: white;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.8));
+  pointer-events: auto;
+}
+
+.feed-video-progress {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  margin: 0;
+  accent-color: white;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.feed-video-controls.expanded button {
+  position: static;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: white;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  z-index: 17;
-  transition: background-color 0.2s ease, transform 0.2s ease, opacity 0.2s ease;
 }
 
-.fullscreen-overlay-button:hover {
-  background: rgba(0, 0, 0, 0.85);
-  transform: scale(1.05);
+.feed-play-button svg {
+  width: 24px;
+  height: 24px;
 }
 
-.fullscreen-overlay-button:active {
-  transform: scale(0.95);
+.feed-video-controls.expanded .feed-video-time-remaining {
+  position: static;
+  background: transparent;
+  color: white;
+}
+
+.feed-video-controls.expanded .feed-mute-button {
+  margin-left: auto;
 }
 
 .fullscreen-overlay-button svg {
