@@ -13,6 +13,8 @@ interface TweetPaginationOptions {
     rows: () => HTMLElement[]
     loadMore: () => Promise<void>
     profile?: boolean
+    /** Called when a user scroll comes to rest. */
+    onScrollStop?: () => void
 }
 
 /** Matches iOS TweetTableViewController's row runway and single-page loading policy. */
@@ -77,6 +79,13 @@ export function useTweetPagination(options: TweetPaginationOptions) {
         if (idleTimer) clearTimeout(idleTimer)
     }
 
+    // A user scroll came to rest (scrollend, or 200 ms without scroll events).
+    function scrollStopped() {
+        if (!interacting) return
+        endScroll()
+        if (options.enabled()) options.onScrollStop?.()
+    }
+
     function onScroll() {
         if (!options.enabled()) return
         // The scroll itself starts the burst. Requiring an earlier input event
@@ -92,7 +101,7 @@ export function useTweetPagination(options: TweetPaginationOptions) {
         lastY = window.scrollY
         lastSampleTime = now
         if (idleTimer) clearTimeout(idleTimer)
-        idleTimer = setTimeout(endScroll, 200)
+        idleTimer = setTimeout(scrollStopped, 200)
         check(true)
     }
 
@@ -108,7 +117,7 @@ export function useTweetPagination(options: TweetPaginationOptions) {
 
     onMounted(() => {
         window.addEventListener('scroll', onScroll, { passive: true })
-        window.addEventListener('scrollend', endScroll)
+        window.addEventListener('scrollend', scrollStopped)
         window.addEventListener('resize', scheduleCheck)
         scheduleCheck()
     })
@@ -116,7 +125,7 @@ export function useTweetPagination(options: TweetPaginationOptions) {
         endScroll()
         if (frame !== null) cancelAnimationFrame(frame)
         window.removeEventListener('scroll', onScroll)
-        window.removeEventListener('scrollend', endScroll)
+        window.removeEventListener('scrollend', scrollStopped)
         window.removeEventListener('resize', scheduleCheck)
     })
 }

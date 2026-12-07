@@ -119,6 +119,7 @@ async function loadMoreTweets() {
             loadedPageNumber === 0 && consumeMainFeedOpening();
         const tweetsLoaded = await tweetStore.getTweetFeed(user, loadedPageNumber, pageSize, {
             candidateIds: feedCandidateIds,
+            knownIds: loadedPageNumber > 0 ? knownIdsAround(loadedPageNumber) : undefined,
         });
 
         // Render the feed read before waiting for following-account synchronization.
@@ -265,9 +266,64 @@ onUnmounted(() => {
     stopFeedPolling?.();
 });
 
+// Server reads past the top, as on iOS and Android. The saved feed is already on
+// screen, so a page read sends the ids shown around that page as known and the
+// server stubs those slots instead of sending the tweets again. When a scroll
+// stops, the pages on screen are re-read in full, at most once a minute each, so
+// the counts the reader is looking at stay fresh.
+const pageFullReadAt = new Map<number, number>();
+const MINIMUM_FULL_READ_INTERVAL_MS = 60_000;
+
+function knownIdsAround(page: number): string[] {
+    // Shown rows sit behind server slots by the null slots the list does not keep,
+    // so the window reaches two pages back.
+    return displayedTweets.value
+        .slice(Math.max(0, (page - 2) * pageSize), (page + 2) * pageSize)
+        .map(tweet => tweet.mid);
+}
+
+function visibleRowIndexes(): number[] {
+    const rows = feedList.value?.getRows() ?? [];
+    let low = 0;
+    let high = rows.length - 1;
+    let first = rows.length;
+    while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        if (rows[middle].getBoundingClientRect().bottom > 0) {
+            first = middle;
+            high = middle - 1;
+        } else {
+            low = middle + 1;
+        }
+    }
+    const indexes: number[] = [];
+    for (let index = first; index < rows.length; index++) {
+        if (rows[index].getBoundingClientRect().top >= window.innerHeight) break;
+        indexes.push(index);
+    }
+    return indexes;
+}
+
+async function readVisiblePagesFromServer() {
+    const user = tweetStore.loginUser;
+    if (!user) return;
+    const now = Date.now();
+    const pages = [...new Set(visibleRowIndexes().map(index => Math.floor(index / pageSize)))]
+        // Page 0 is kept fresh by the feed poller.
+        .filter(page => page > 0 && now - (pageFullReadAt.get(page) ?? 0) >= MINIMUM_FULL_READ_INTERVAL_MS);
+    for (const page of pages) {
+        if (tweetStore.loginUser?.mid !== user.mid) return;
+        pageFullReadAt.set(page, now);
+        // Refresh only: the read updates the shown tweets in place.
+        const loaded = await tweetStore.getTweetFeed(user, page, pageSize);
+        if (loaded === null) pageFullReadAt.delete(page);
+    }
+}
+
 async function loadTweetsWithMinimum() {
     if (isLoading.value) return;
 
+    pageFullReadAt.clear();
     pageNumber.value = 0;
     hasMoreTweets.value = true;
     loadError.value = '';
@@ -383,6 +439,7 @@ useTweetPagination({
     regularCount: () => displayedTweets.value.length,
     rows: () => feedList.value?.getRows() ?? [],
     loadMore: loadMoreTweets,
+    onScrollStop: () => { void readVisiblePagesFromServer(); },
 });
 </script>
 

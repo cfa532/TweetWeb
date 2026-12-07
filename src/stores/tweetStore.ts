@@ -2112,7 +2112,7 @@ export const useTweetStore = defineStore('tweetStore', {
             user: User,
             pageNumber: number,
             pageSize: number,
-            options: { candidateIds?: Set<string> } = {}
+            options: { candidateIds?: Set<string>; knownIds?: string[] } = {}
         ): Promise<number | null> {
             let lastError: unknown = null
             for (let attempt = 1; attempt <= 2; attempt++) {
@@ -2128,6 +2128,9 @@ export const useTweetStore = defineStore('tweetStore', {
                     ps: pageSize,
                     userid: user.mid,
                     appuserid: this.loginUser?.mid ? this.loginUser?.mid : GUEST_ID,
+                    // Tweets the caller already shows: the server answers their slots
+                    // with {mid, known: true} stubs instead of fetching them again.
+                    ...(options.knownIds?.length ? { known: JSON.stringify(options.knownIds) } : {}),
                 }
                 const route = await this.storageCompatibleReadRoute(
                     readIp,
@@ -2314,13 +2317,16 @@ export const useTweetStore = defineStore('tweetStore', {
             const candidateIds: string[] = []
             if (!tweetsData) return candidateIds
 
+            // A known-id stub stands for a tweet the caller already shows; it carries
+            // nothing to store.
+            const isStub = (t: any) => t?.known === true
             const uniqueAuthorIds = [...new Set(
-                tweetsData.filter((t: any) => t != null).map((t: any) => t.authorId)
+                tweetsData.filter((t: any) => t != null && !isStub(t)).map((t: any) => t.authorId)
             )] as string[]
             await Promise.all(uniqueAuthorIds.map(id => this.getUser(id).catch(() => undefined)))
 
             for (const tweetJson of tweetsData) {
-                if (tweetJson == null) continue
+                if (tweetJson == null || isStub(tweetJson)) continue
                 try {
                     const tweet = tweetJson as Tweet
                     const author = await this.getUser(tweet.authorId)
