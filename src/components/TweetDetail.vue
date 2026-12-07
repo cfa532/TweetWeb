@@ -280,6 +280,15 @@ function readContextForDetail(cached?: Tweet | null): TweetReadContext | undefin
     return undefined;
 }
 
+// A parallel comment read mutates its owner while the fresh tweet is in flight.
+// Reuse the detail refresh merge to retain its comments and known counts when
+// an access node's refreshed snapshot still lags behind the root.
+function adoptTweetWithCommentOwner(refreshed: Tweet, owner?: Tweet): Tweet {
+    if (owner?.mid !== refreshed.mid) return refreshed
+    applyRefreshedTweet(owner, refreshed)
+    return owner
+}
+
 async function loadDetail(options: { forceRouteRefresh?: boolean } = {}) {
     const myGeneration = ++loadGeneration
 
@@ -295,13 +304,19 @@ async function loadDetail(options: { forceRouteRefresh?: boolean } = {}) {
     // Keep the handed-off embed visible during the outer tweet's server read.
     originTweet.value = initialTweet.originalTweet ?? null
     forwardedCommentParent.value = null
-    isRetweet.value = false
+    isRetweet.value = !!initialTweet.originalTweetId && !tweetHasOwnBody(initialTweet) && !!originTweet.value
     isShowingTweetPlaceholder.value = cachedTweet == null
     isOriginalTweetLoading.value = false
     isLoading.value = true
     loadError.value = false
     tweetNotFound.value = false
     hasLoadAttempted.value = true
+
+    const cachedCommentOwner: Tweet | undefined = initialTweet.originalTweetId && !tweetHasOwnBody(initialTweet)
+        ? originTweet.value : tweet.value
+    const parallelCommentOwner = cachedCommentOwner?.provider && (cachedCommentOwner.commentCount ?? 0) > 0
+        ? cachedCommentOwner : undefined
+    if (parallelCommentOwner) void loadDetailComments(parallelCommentOwner, myGeneration)
 
     try {
         // Cold node resolution can be slow on first page load. Give the initial
@@ -349,9 +364,9 @@ async function loadDetail(options: { forceRouteRefresh?: boolean } = {}) {
         }
 
         isShowingTweetPlaceholder.value = false
-        tweet.value = fetchedTweet
+        tweet.value = adoptTweetWithCommentOwner(fetchedTweet, parallelCommentOwner)
         loadError.value = false
-        await showTweet(myGeneration)
+        await showTweet(myGeneration, parallelCommentOwner)
         if (myGeneration === loadGeneration && reloadRecoveryTweetId === tweetId.value) {
             // Recovery belongs to the document reload, not a later editor save.
             void resyncDetailTweets().then(() => {
@@ -408,30 +423,37 @@ async function loadDetailComments(owner: Tweet, myGeneration: number) {
     }
 }
 
-async function showTweet(myGeneration: number) {
+async function showTweet(myGeneration: number, parallelCommentOwner?: Tweet) {
     const parent = tweet.value as Tweet
-    originTweet.value = parent.originalTweet ?? null
+    originTweet.value = parallelCommentOwner && parallelCommentOwner.mid === parent.originalTweetId
+        ? parallelCommentOwner : parent.originalTweet ?? null
     forwardedCommentParent.value = null
-    isRetweet.value = false
+    const isPureRetweet = !!parent.originalTweetId && !tweetHasOwnBody(parent)
+    isRetweet.value = isPureRetweet && !!originTweet.value
     document.title = formattedTitle.value
     isLoading.value = false
-    const isPureRetweet = !!parent.originalTweetId && !tweetHasOwnBody(parent)
 
     // Start the comments read as soon as its owner is known. A quote's original
     // tweet and the explicit reload recovery must not hold up the outer comments.
-    if (!isPureRetweet) void loadDetailComments(parent, myGeneration)
+    if (!isPureRetweet && parallelCommentOwner?.mid !== parent.mid) {
+        void loadDetailComments(parent, myGeneration)
+    }
 
     if (parent.originalTweetId) {
         isOriginalTweetLoading.value = true
         try {
-            const original = await loadOriginalTweet(parent, myGeneration)
+            const fetchedOriginal = await loadOriginalTweet(parent, myGeneration)
             if (myGeneration !== loadGeneration) return
+            const original = fetchedOriginal
+                ? adoptTweetWithCommentOwner(fetchedOriginal, parallelCommentOwner) : null
             parent.originalTweet = original
             originTweet.value = original
             if (isPureRetweet && original) {
                 isRetweet.value = true
                 // Comment and author updates must go through Vue's reactive owner.
-                void loadDetailComments(originTweet.value, myGeneration)
+                if (parallelCommentOwner?.mid !== original.mid) {
+                    void loadDetailComments(originTweet.value, myGeneration)
+                }
                 if (original.quotedCommentAuthorId && original.originalTweetId) {
                     void loadOriginalTweet(original, myGeneration).then(parent => {
                         if (myGeneration === loadGeneration) forwardedCommentParent.value = parent
