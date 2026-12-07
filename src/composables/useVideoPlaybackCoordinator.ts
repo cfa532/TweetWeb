@@ -133,6 +133,14 @@ export function requestPlay(el: HTMLVideoElement) {
   setPrimary(el)
 }
 
+/** Restart the unchanged primary after the page was hidden. Hiding stops every
+ *  player, and selection never re-promotes an element that is already primary,
+ *  so without this the visible primary stays stopped until the user scrolls. */
+export function resumePrimary(el: HTMLVideoElement) {
+  if (finishedVideos.has(el)) return
+  autoplayElement(el)
+}
+
 /** True if this element is the single feed primary (avoids stale HLS/autoplay callbacks starting a demoted video). */
 export function isCoordinatorPrimary(el: HTMLVideoElement): boolean {
   return primaryVideo === el

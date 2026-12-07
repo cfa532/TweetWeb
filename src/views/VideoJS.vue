@@ -4,7 +4,7 @@ import type { PropType } from 'vue'
 import Hls from 'hls.js';
 import { useRouter } from 'vue-router';
 import { useTweetStore } from '@/stores';
-import { registerVideo, unregisterVideo, requestPlay, isCoordinatorPrimary, setPrimaryVideoHealthy, markVideoFinished, type PrimaryChangeCallback } from '@/composables/useVideoPlaybackCoordinator';
+import { registerVideo, unregisterVideo, requestPlay, resumePrimary, isCoordinatorPrimary, setPrimaryVideoHealthy, markVideoFinished, type PrimaryChangeCallback } from '@/composables/useVideoPlaybackCoordinator';
 import { TWEET_MEDIA_PRELOAD_STALE_EVENT, type MediaLoadState } from '@/composables/useTweetMediaLoadingCoordinator';
 import { useFeedVideoMuteSession } from '@/composables/useFeedVideoMuteSession';
 
@@ -2029,16 +2029,22 @@ function handleVisibilityChange() {
     stopVideo();
     return;
   }
+  if (!isPlaybackCoordinated.value || !video.value) return;
+  if (props.mediaLoadState !== 'visible' || !isCoordinatorPrimary(video.value)) return;
   // Returning to a tab whose hide tore HLS down. If this element is still the
   // visible primary, mediaLoadState never changed, so the watcher that normally
   // (re)sets up HLS cannot fire — re-acquire here or the element sits without
   // a player while it is still the one the coordinator wants playing.
-  if (!isPlaybackCoordinated.value || !video.value || !isHLS.value) return;
-  if (isHLSInitialized && hls) return;
-  if (props.mediaLoadState !== 'visible' || !isCoordinatorPrimary(video.value)) return;
-  isBuffering.value = true;
-  debugVideoLoad('resume after tab visible');
-  setupHLS();
+  if (isHLS.value && !(isHLSInitialized && hls)) {
+    isBuffering.value = true;
+    debugVideoLoad('resume after tab visible');
+    setupHLS();
+  }
+  // The hide also stopped playback, and the coordinator does not re-promote an
+  // unchanged primary. hls.js restarts it on manifest parse; MP4 and Safari's
+  // native HLS have no such hook and would sit stopped (native HLS behind the
+  // spinner set above) until the user scrolled.
+  resumePrimary(video.value);
 }
 
 // Request fullscreen for video
