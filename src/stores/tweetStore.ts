@@ -1978,15 +1978,23 @@ export const useTweetStore = defineStore('tweetStore', {
          * `getUserTweetsByType` via the get_user_meta RPC). The server
          * returns tweets with the per-appUser `favorites` array populated.
          *
+         * The server pages by save rank, newest first, and answers every slot
+         * (a tweet or an unavailable-item stub), so a page shorter than
+         * `pageSize` is the end of the list. Each page replaces the rows at its
+         * ranks in the loaded list, like iOS's saved-list cache: rows of other
+         * pages (from an earlier page read or the saved copy) stay until their own
+         * page is read, and a short page drops everything after it.
+         *
          * @param userId profile being viewed
          * @param type   'bookmark_list' or 'favorite_list'
+         * @returns the number of slots the server returned for this page
          */
         async loadUserTweetsByType(
             userId: string,
             type: SavedListType,
             pageNumber: number = 0,
             pageSize: number = 20
-        ): Promise<Tweet[]> {
+        ): Promise<number> {
             const user = await this.getUser(userId)
             if (!user) throw new Error(`User not available for ${type}: ${userId}`)
 
@@ -2090,14 +2098,21 @@ export const useTweetStore = defineStore('tweetStore', {
                     return isSaved === true && !resultIds.has(tweet.mid)
                 })
                 : []
-            const finalResult = [...optimisticAdditions, ...result]
+            const pageRows = [...optimisticAdditions, ...result]
                 .filter((tweet, index, tweets) =>
                     tweets.findIndex(candidate => candidate.mid === tweet.mid) === index
                 )
-            if (pageNumber === 0) {
-                this.setLoadedUserTweetsByType(userId, type, finalResult)
-            }
-            return finalResult
+            // Read the list again: it may have changed while this page was in flight.
+            const currentList = this.getLoadedUserTweetsByType(userId, type)
+            const pageIds = new Set(pageRows.map(tweet => tweet.mid))
+            const outsidePage = (tweet: Tweet) => !pageIds.has(tweet.mid)
+            const start = pageNumber * pageSize
+            const before = currentList.slice(0, start).filter(outsidePage)
+            const after = data.length < pageSize
+                ? []
+                : currentList.slice(start + pageSize).filter(outsidePage)
+            this.setLoadedUserTweetsByType(userId, type, [...before, ...pageRows, ...after])
+            return data.length
         },
 
         /**

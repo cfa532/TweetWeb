@@ -530,31 +530,70 @@ const metaTweets = computed(() => {
     return tweetStore.getLoadedUserTweetsByType(authorId.value, metaType.value);
 });
 const isMetaLoading = ref(false);
+// Saved lists page like the profile's own tweets: the next page loads as the
+// reader nears the end, and a short page ends the list.
+const META_PAGE_SIZE = 20;
+const metaPageNumber = ref(0);
+const metaHasMore = ref(true);
+let metaLastErrorTime = 0;
+// Bumped when the shown saved list changes, so a page still in flight for the
+// previous list cannot move this list's paging state.
+let metaGeneration = 0;
+
+async function loadMoreMeta() {
+    const uid = authorId.value;
+    if (userView.value === 'tweets' || !uid) return;
+    if (isMetaLoading.value || !metaHasMore.value) return;
+    const generation = metaGeneration;
+    const page = metaPageNumber.value;
+    isMetaLoading.value = true;
+    try {
+        const slots = await tweetStore.loadUserTweetsByType(uid, metaType.value, page, META_PAGE_SIZE);
+        if (generation !== metaGeneration) return;
+        metaHasMore.value = slots >= META_PAGE_SIZE;
+        metaPageNumber.value = page + 1;
+    } catch (e) {
+        console.warn('[UserPage] loadUserTweetsByType failed:', e);
+        if (generation === metaGeneration) metaLastErrorTime = Date.now();
+    } finally {
+        if (generation === metaGeneration) isMetaLoading.value = false;
+    }
+}
 
 watch(
     () => [route.name, route.params.authorId, userView.value] as const,
     async ([page, uid, view]) => {
         if (page !== 'UserPage') return
-        if (view === 'tweets' || !uid) {
-            isMetaLoading.value = false
-            return
-        }
+        metaGeneration += 1
+        metaPageNumber.value = 0
+        metaHasMore.value = true
+        metaLastErrorTime = 0
+        isMetaLoading.value = false
+        if (view === 'tweets' || !uid) return
         const type = view === 'bookmarks' ? 'bookmark_list' : 'favorite_list'
         tweetStore.loadCachedUserTweetsByType(uid as string, type)
+        const generation = metaGeneration
         isMetaLoading.value = true
         // Vue must paint the cached list before user/node resolution starts.
         await nextTick()
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-        try {
-            await tweetStore.loadUserTweetsByType(uid as string, type)
-        } catch (e) {
-            console.warn('[UserPage] loadUserTweetsByType failed:', e)
-        } finally {
-            isMetaLoading.value = false
-        }
+        if (generation !== metaGeneration) return
+        isMetaLoading.value = false
+        await loadMoreMeta()
     },
     { immediate: true }
 );
+
+const metaList = ref<InstanceType<typeof TweetList> | null>(null);
+useTweetPagination({
+    key: () => `${authorId.value}:${userView.value}`,
+    enabled: () => isPageActive.value && route.name === 'UserPage' && userView.value !== 'tweets',
+    loading: () => isMetaLoading.value,
+    canLoadMore: () => metaHasMore.value && (!metaLastErrorTime || Date.now() - metaLastErrorTime >= 2000),
+    regularCount: () => metaTweets.value.length,
+    rows: () => metaList.value?.getRows() ?? [],
+    loadMore: loadMoreMeta,
+});
 
 function appendNewToDisplayed(candidateIds?: Set<string>) {
     const displayedMap = new Map(displayedTweets.value.map(t => [t.mid, t]));
@@ -731,7 +770,7 @@ onBeforeRouteUpdate(async (to, from) => {
         <!-- Bookmarks / Favorites view: replaces pinned + own-tweets list. -->
         <template v-if="userView !== 'tweets'">
             <b style='color: #8899a6;'>&nbsp;&nbsp;{{ userView === 'bookmarks' ? $t('profile.bookmarks') : $t('profile.favorites') }}</b>
-            <TweetList :tweets="metaTweets" />
+            <TweetList ref="metaList" :tweets="metaTweets" />
             <div v-if='isMetaLoading' class='d-flex flex-column align-items-center justify-content-center gap-2 my-4 py-3'>
                 <LoadingSpinner />
                 <span class="small" style="color: #8899a6;">{{ $t('common.loading') }}</span>
