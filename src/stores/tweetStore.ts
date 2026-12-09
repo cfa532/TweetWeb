@@ -1084,7 +1084,6 @@ export const useTweetStore = defineStore('tweetStore', {
         async addTweetToStore(
             tweet: Tweet,
             isFeedTweet = false,
-            { keepWithoutAuthor = false } = {},
         ): Promise<Tweet | undefined> {
             try {
                 if (this._deletedTweetIds.has(tweet.mid)) return
@@ -1103,14 +1102,8 @@ export const useTweetStore = defineStore('tweetStore', {
                     return existing
                 }
 
-                // Use pre-resolved author if caller already set it, otherwise fetch
-                let author = tweet.author || await this.getUser(tweet.authorId)
-                if (!author) {
-                    // Saved lists can remove their rows by tweet ID.
-                    if (keepWithoutAuthor) return tweet
-                    console.warn("Author not found for tweet:", tweet.mid, "authorId:", tweet.authorId)
-                    return
-                }
+                // Author lookup enriches a valid tweet; failure must not drop its row.
+                let author = tweet.author || await this.getUser(tweet.authorId).catch(() => undefined)
 
                 // Always point tweet.author at the same object that lives in
                 // this.users so that Object.assign() in _fetchUser (triggered by
@@ -1119,14 +1112,14 @@ export const useTweetStore = defineStore('tweetStore', {
                 const mapRef = this.users.get(tweet.authorId)
                 if (mapRef) {
                     author = mapRef
-                } else {
+                } else if (author) {
                     // Register so future getUser() calls share the same reference.
                     this.users.set(tweet.authorId, author)
                 }
 
                 tweet.comments = []     // load comments only on detail page
                 tweet.author = author
-                tweet.provider ??= author.providerIp
+                tweet.provider ??= author?.providerIp
                 // Map server field name to web field name
                 if (tweet.likeCount === undefined && (tweet as any).favoriteCount !== undefined) {
                     tweet.likeCount = (tweet as any).favoriteCount
@@ -1154,7 +1147,7 @@ export const useTweetStore = defineStore('tweetStore', {
                         mediaType = normalizeMediaType(mediaType);
                         
                         return {
-                            mid: this.getMediaUrl(e.mid, "http://" + author.providerIp),
+                            mid: tweet.provider ? this.getMediaUrl(e.mid, `http://${tweet.provider}`) : e.mid,
                             type: mediaType,
                             timestamp: e.timestamp,
                             fileName: e.fileName,
@@ -1221,6 +1214,7 @@ export const useTweetStore = defineStore('tweetStore', {
          * video players and avatars in place.
          */
         refreshCachedTweet(cached: Tweet, fresh: Tweet) {
+            if (fresh.author) cached.author = fresh.author
             const freshLikeCount = fresh.likeCount ?? (fresh as any).favoriteCount
             // Never decrease counts from a background refresh — explicit user actions
             // (toggleFavorite, updateRetweetCount) write the authoritative value via
@@ -1327,12 +1321,12 @@ export const useTweetStore = defineStore('tweetStore', {
 
                     // Cache original tweets first (same as getTweetFeed)
                     if (originalTweetsData) {
-                        await this.updateOriginalTweets(originalTweetsData)
+                        await this.updateOriginalTweets(originalTweetsData, route.ip)
                     }
 
                     const nestedOrig = collectNestedOriginalTweetsFromRows(tweetsData)
                     if (nestedOrig.length > 0) {
-                        await this.updateOriginalTweets(nestedOrig)
+                        await this.updateOriginalTweets(nestedOrig, route.ip)
                     }
 
                     if (tweetsData) {
@@ -1767,7 +1761,7 @@ export const useTweetStore = defineStore('tweetStore', {
             }
         },
 
-        async updateOriginalTweets(originalTweetsData: any) {
+        async updateOriginalTweets(originalTweetsData: any, providerIp: string) {
             // Pre-fetch all unique authors in parallel
             const newOriginals = originalTweetsData.filter(
                 (t: any) => t != null && !this.originalTweetIndex.has(t.mid)
@@ -1782,23 +1776,21 @@ export const useTweetStore = defineStore('tweetStore', {
                     try {
                         const originalTweet = originalTweetJson as Tweet
                         if (!this.originalTweetIndex.has(originalTweet.mid)) {
-                            const author = await this.getUser(originalTweet.authorId)
-                            if (author) {
-                                originalTweet.author = author
-                                originalTweet.provider = author.providerIp
-                                if (originalTweet.attachments) {
-                                    originalTweet.attachments.forEach((e: MimeiFileType) => {
-                                        e.mid = this.getMediaUrl(e.mid, "http://" + author.providerIp)
-                                        e.downloadable = originalTweet.downloadable
-                                    })
-                                }
-                                this.originalTweets.push(originalTweet)
-                                this.originalTweetIndex.set(originalTweet.mid, originalTweet)
-                                try {
-                                    sessionStorage.setItem(originalTweet.mid, JSON.stringify(tweetForSessionStorage(originalTweet)))
-                                } catch (e) {
-                                    console.warn("Failed to cache original tweet to sessionStorage:", originalTweet.mid, e)
-                                }
+                            const author = await this.getUser(originalTweet.authorId).catch(() => undefined)
+                            if (author) originalTweet.author = author
+                            originalTweet.provider = providerIp
+                            if (originalTweet.attachments) {
+                                originalTweet.attachments.forEach((e: MimeiFileType) => {
+                                    e.mid = this.getMediaUrl(e.mid, `http://${providerIp}`)
+                                    e.downloadable = originalTweet.downloadable
+                                })
+                            }
+                            this.originalTweets.push(originalTweet)
+                            this.originalTweetIndex.set(originalTweet.mid, originalTweet)
+                            try {
+                                sessionStorage.setItem(originalTweet.mid, JSON.stringify(tweetForSessionStorage(originalTweet)))
+                            } catch (e) {
+                                console.warn("Failed to cache original tweet to sessionStorage:", originalTweet.mid, e)
                             }
                         }
                     } catch (e) {
@@ -1946,7 +1938,7 @@ export const useTweetStore = defineStore('tweetStore', {
                                 console.error("Error adding pinned tweet to store:", tweetObject.mid, error)
                                 continue
                             }
-                            // addTweetToStore may skip the tweet (e.g. missing author)
+                            // Deleted tweets are not added to the store.
                             const stored = this.tweetIndex.get(tweetObject.mid)
                             if (!stored) {
                                 console.warn("Pinned tweet was not added to store:", tweetObject.mid)
@@ -2068,7 +2060,7 @@ export const useTweetStore = defineStore('tweetStore', {
                 }
                 let stored: Tweet | undefined
                 try {
-                    stored = await this.addTweetToStore(t, false, { keepWithoutAuthor: true })
+                    stored = await this.addTweetToStore(t)
                 } catch (e) {
                     console.error(`[loadUserTweetsByType] addTweetToStore failed for`, t.mid, e)
                     continue
@@ -2188,15 +2180,15 @@ export const useTweetStore = defineStore('tweetStore', {
 
                 // Cache original tweets first
                 if (response.originalTweets) {
-                    await this.updateOriginalTweets(response.originalTweets)
+                    await this.updateOriginalTweets(response.originalTweets, route.ip)
                 }
 
                 const feedNestedOrig = collectNestedOriginalTweetsFromRows(tweetsData)
                 if (feedNestedOrig.length > 0) {
-                    await this.updateOriginalTweets(feedNestedOrig)
+                    await this.updateOriginalTweets(feedNestedOrig, route.ip)
                 }
 
-                const candidateIds = await this.processFeedTweetRows(tweetsData, "getTweetFeed")
+                const candidateIds = await this.processFeedTweetRows(tweetsData, "getTweetFeed", route.ip)
                 if (options.candidateIds) {
                     candidateIds.forEach(id => options.candidateIds!.add(id))
                 }
@@ -2265,10 +2257,10 @@ export const useTweetStore = defineStore('tweetStore', {
 
                 // Cache original tweets first (same as getTweetFeed)
                 if (response.originalTweets) {
-                    await this.updateOriginalTweets(response.originalTweets)
+                    await this.updateOriginalTweets(response.originalTweets, writableIp)
                 }
 
-                const candidateIds = await this.processFeedTweetRows(tweetsData, "updateFollowingTweets")
+                const candidateIds = await this.processFeedTweetRows(tweetsData, "updateFollowingTweets", writableIp)
                 if (options.candidateIds) {
                     candidateIds.forEach(id => options.candidateIds!.add(id))
                 }
@@ -2328,7 +2320,7 @@ export const useTweetStore = defineStore('tweetStore', {
             }
         },
 
-        async processFeedTweetRows(tweetsData: any[] | undefined, context: string): Promise<string[]> {
+        async processFeedTweetRows(tweetsData: any[] | undefined, context: string, providerIp: string): Promise<string[]> {
             const candidateIds: string[] = []
             if (!tweetsData) return candidateIds
 
@@ -2344,10 +2336,10 @@ export const useTweetStore = defineStore('tweetStore', {
                 if (tweetJson == null || isStub(tweetJson)) continue
                 try {
                     const tweet = tweetJson as Tweet
-                    const author = await this.getUser(tweet.authorId)
-                    if (!author) continue
-                    tweet.author = author
-
+                    const author = this.users.get(tweet.authorId)
+                    if (author) tweet.author = author
+                    // Retain the serving node even when this author's profile is unavailable.
+                    tweet.provider = providerIp
                     if (tweet.isPrivate) continue
 
                     const cachedTweet = this.tweetIndex.get(tweet.mid)
@@ -3165,6 +3157,9 @@ export const useTweetStore = defineStore('tweetStore', {
                 const isOurs = (t.author && t.author.mid === userId) || t.authorId === userId
                 if (!isOurs) return
                 t.provider = newProviderIp
+                // Attach a later successful lookup to rows first stored without a profile.
+                const author = this.users.get(userId)
+                if (author) t.author = author
                 if (t.author) {
                     if (t.author.providerIp !== newProviderIp) t.author.providerIp = newProviderIp
                     t.author.avatar = swapMediaHost(t.author.avatar, newBase) ?? t.author.avatar
