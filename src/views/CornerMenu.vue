@@ -249,7 +249,7 @@ async function submitEdit() {
     showEditor.value = false
     alertStore.success(t('tweet.updateSuccess'))
   } catch (error: any) {
-    alertStore.error(error, { fallbackMessage: t('tweet.failedUpdateTweet') })
+    alertStore.error(error, { fallbackMessage: t('tweet.failedUpdateTweet'), persistent: true })
   } finally {
     isSubmittingEdit.value = false
   }
@@ -353,7 +353,7 @@ async function confirmDeleteItem() {
       }
     }
   } catch (error: any) {
-    alertStore.error(error, { fallbackMessage: t('tweet.failedDeleteTweet') })
+    alertStore.error(error, { fallbackMessage: t('tweet.failedDeleteTweet'), persistent: true })
   }
 }
 </script>

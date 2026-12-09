@@ -69,7 +69,7 @@ async function onRetweet() {
     if (target.retweetCount !== previousCount) emit('updated', target);
   } catch (e) {
     console.error('[onRetweet] failed:', e);
-    alertStore.error(e, { fallbackMessage: t('tweet.retweetFailed') });
+    alertStore.error(e, { fallbackMessage: t('tweet.retweetFailed'), persistent: true });
   }
 }
 
@@ -112,7 +112,7 @@ async function onLike() {
     );
     emit('updated', rolledBackTweet);
     console.error('[onLike] failed:', e);
-    alertStore.error(e, { fallbackMessage: t('tweet.likeFailed') });
+    alertStore.error(e, { fallbackMessage: t('tweet.likeFailed'), persistent: true });
   }
 }
 
@@ -145,7 +145,7 @@ async function onBookmark() {
     );
     emit('updated', rolledBackTweet);
     console.error('[onBookmark] failed:', e);
-    alertStore.error(e, { fallbackMessage: t('tweet.bookmarkFailed') });
+    alertStore.error(e, { fallbackMessage: t('tweet.bookmarkFailed'), persistent: true });
   }
 }
 

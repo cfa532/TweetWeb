@@ -123,7 +123,7 @@ async function onProfileToggleFollow(event: Event) {
     } catch (error) {
         localIsFollowing.value = previous
         console.error('Failed to toggle following:', error, { mid: user.value?.mid, username: user.value?.username })
-        alertStore.error(t('profile.followActionFailed'))
+        alertStore.error(t('profile.followActionFailed'), { persistent: true })
     } finally {
         isTogglingProfileFollow.value = false
         profileFollowCooldownUntil = Math.max(profileFollowCooldownUntil, Date.now() + FOLLOW_PROFILE_DEBOUNCE_MS)

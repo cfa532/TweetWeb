@@ -14,6 +14,12 @@ interface ShowToastOptions {
     durationMs?: number
     fallbackMessage?: string
     silent?: boolean
+    /**
+     * Stay until the user closes it. Used for failed writes (like, retweet, follow,
+     * delete...): an expiring toast can vanish while the user looks elsewhere, leaving
+     * a change that silently did not happen.
+     */
+    persistent?: boolean
 }
 
 const toastTimers = new Map<number, ReturnType<typeof setTimeout>>()
@@ -73,6 +79,7 @@ export const useAlertStore = defineStore({
             }
             this.toasts.push(toast)
 
+            if (options.persistent) return
             const timer = setTimeout(() => this.clear(toast.id), durationMs)
             toastTimers.set(toast.id, timer)
         },

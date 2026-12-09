@@ -411,7 +411,7 @@ async function handleAvatarCrop(blob: Blob) {
         alertStore.success(t('avatar.uploadSuccess'));
     } catch (err: any) {
         errorMessage.value = err?.message || t('avatar.uploadFailed');
-        alertStore.error(errorMessage.value);
+        alertStore.error(errorMessage.value, { persistent: true });
     } finally {
         isUploadingAvatar.value = false;
     }

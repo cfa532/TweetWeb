@@ -61,7 +61,7 @@ async function onSubmit() {
     } catch (err) {
         // something wrong uploading files, abort
         console.error('onSubmit err:', err)
-        useAlertStore().error(err)
+        useAlertStore().error(err, { persistent: true })
     } finally {
         loading.value = false
     }
