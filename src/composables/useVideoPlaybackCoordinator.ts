@@ -128,6 +128,32 @@ export function markVideoFinished(el: HTMLVideoElement) {
   if (registry.has(el)) finishedVideos.add(el)
 }
 
+/** Seconds of buffer the playing primary must have ahead of its playhead before
+ *  the idle media preload may take bandwidth. iOS waits for 30 s, but the Web feed
+ *  player only buffers 15 s ahead on mobile (hls.js maxBufferLength), so a 30 s
+ *  gate would never open there. */
+const PRIMARY_SPARE_BUFFER_SECONDS = 10
+
+/** Whether the feed primary leaves bandwidth to spare for idle preloads: there is
+ *  no primary, it is paused with data (not starving), or it is playing with enough
+ *  buffered ahead (or buffered through its end). Read fresh from the element, so
+ *  callers poll it rather than watch it. */
+export function primaryVideoHasSpareBandwidth(): boolean {
+  const el = primaryVideo
+  if (!el) return true
+  if (el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA || el.seeking) return false
+  if (el.paused) return true
+  const time = el.currentTime
+  for (let i = 0; i < el.buffered.length; i += 1) {
+    const start = el.buffered.start(i)
+    const end = el.buffered.end(i)
+    if (time < start - 0.1 || time > end) continue
+    return end - time >= PRIMARY_SPARE_BUFFER_SECONDS
+      || (Number.isFinite(el.duration) && end >= el.duration - 0.25)
+  }
+  return false
+}
+
 /** Call when a user explicitly taps play on a specific video. */
 export function requestPlay(el: HTMLVideoElement) {
   setPrimary(el)

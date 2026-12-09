@@ -137,7 +137,6 @@ onUnmounted(() => {
             v-if="imageSrc"
             ref="imageElement"
             :src="imageSrc"
-            :loading="props.mediaLoadState === 'visible' ? 'eager' : 'lazy'"
             decoding="async"
             @load="handleImageSettled"
             @error="handleImageSettled"
