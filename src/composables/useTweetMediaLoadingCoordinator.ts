@@ -32,9 +32,9 @@ interface MediaEntry {
 
 const TWEET_VISIBLE_THRESHOLD = 0.01
 const DIRECTIONAL_VIDEOS = 1
-// Idle image preload: once the list rests, every loaded row below the viewport,
-// then this many rows above it (one page), nearest first.
-const IDLE_BACKWARD_ROWS = 10
+// Bound idle image work to the same directional window as the native clients.
+const IDLE_DIRECTIONAL_ROWS = 10
+const IDLE_OPPOSITE_ROWS = 2
 const IDLE_PRELOAD_CONCURRENCY = 2
 const IDLE_GATE_POLL_MS = 500
 const SCROLL_SETTLE_PRELOAD_DELAY_MS = 180
@@ -263,8 +263,7 @@ export function useTweetMediaLoadingCoordinator(tweets: Ref<Tweet[]>) {
   // Last-Modified with the request time, so the player's own requests always go
   // back to the network. The one-video-ahead player preload above stays.
 
-  /** Image media roots in rows below the viewport (top to bottom), then up to
-   *  IDLE_BACKWARD_ROWS rows above it (nearest first), one per key. */
+  /** Nearest image rows in the scroll direction first, then the smaller reverse window. */
   function idlePreloadKeysInOrder(): string[] {
     const ordered = sortedEntries()
     const visibleIndexes = ordered
@@ -273,10 +272,12 @@ export function useTweetMediaLoadingCoordinator(tweets: Ref<Tweet[]>) {
     if (!visibleIndexes.length) return []
     const first = visibleIndexes[0]
     const last = visibleIndexes[visibleIndexes.length - 1]
-    const rows: TweetEntry[] = ordered.slice(last + 1)
-    for (let i = first - 1; i >= Math.max(0, first - IDLE_BACKWARD_ROWS); i -= 1) {
-      rows.push(ordered[i])
-    }
+    const backward = scrollDirection.value === 'up'
+    const belowCount = backward ? IDLE_OPPOSITE_ROWS : IDLE_DIRECTIONAL_ROWS
+    const aboveCount = backward ? IDLE_DIRECTIONAL_ROWS : IDLE_OPPOSITE_ROWS
+    const below = ordered.slice(last + 1, last + 1 + belowCount)
+    const above = ordered.slice(Math.max(0, first - aboveCount), first).reverse()
+    const rows = backward ? [...above, ...below] : [...below, ...above]
 
     // Media roots in document order, grouped by the row that registered them
     // (a pure retweet registers the original's media under the row's ID).
