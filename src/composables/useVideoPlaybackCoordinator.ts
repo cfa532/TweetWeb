@@ -59,10 +59,12 @@ const registry = new Map<HTMLVideoElement, VideoEntry>()
 const finishedVideos = new Set<HTMLVideoElement>()
 let primaryVideo: HTMLVideoElement | null = null
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let pendingPrimaryVideo: HTMLVideoElement | null = null
+let selectionFrame: number | null = null
 
-/** Start and retain playback at the same visibility threshold. A stricter keep
- *  threshold can demote a freshly selected video without any viewport change. */
-const MIN_VISIBLE_RATIO = 0.5
+// New candidates need 50%; retain the active primary down to 40% to avoid boundary churn.
+const START_VISIBLE_RATIO = 0.5
+const KEEP_VISIBLE_RATIO = 0.4
 const DEBOUNCE_MS = 200
 
 // Track scroll direction so selectPrimary can pick the video the user is
@@ -104,6 +106,10 @@ export function registerVideo(
 export function unregisterVideo(el: HTMLVideoElement) {
   const entry = registry.get(el)
   if (entry) {
+    if (pendingPrimaryVideo === el) {
+      cancelPendingSelection()
+      scheduleSelection()
+    }
     const obs = observers.get(el)
     if (obs) {
       obs.disconnect()
@@ -185,19 +191,25 @@ function setupObserver(el: HTMLVideoElement, wrapper: HTMLElement) {
       }
       scheduleSelection()
     },
-    { threshold: [0, 0.25, 0.5, 0.75, 1.0] }
+    { threshold: [0, 0.25, KEEP_VISIBLE_RATIO, START_VISIBLE_RATIO, 0.75, 1.0] }
   )
   observer.observe(wrapper)
   observers.set(el, observer)
 }
 
+function cancelPendingSelection() {
+  if (debounceTimer !== null) clearTimeout(debounceTimer)
+  debounceTimer = null
+  pendingPrimaryVideo = null
+}
+
 function scheduleSelection() {
-  // Continuous scrolling must not postpone an offscreen video's demotion forever.
-  if (debounceTimer) return
-  debounceTimer = setTimeout(() => {
-    debounceTimer = null
+  // Coalesce layout reads per frame; only candidate promotion waits for the debounce.
+  if (selectionFrame !== null) return
+  selectionFrame = requestAnimationFrame(() => {
+    selectionFrame = null
     selectPrimary()
-  }, DEBOUNCE_MS)
+  })
 }
 
 /** Detail uses its media wrapper; feeds use their stable tweet container. */
@@ -241,7 +253,7 @@ function visibleCandidates(): VideoEntry[] {
     if (!entry.autoplay || entry.ratio <= 0 || viewportRatioFor(entry.wrapper) <= 0) continue
     const info = tweetVisibility(entry)
     if (!info) continue
-    if (info.ratio < MIN_VISIBLE_RATIO) continue
+    if (info.ratio < START_VISIBLE_RATIO) continue
     candidates.push({ entry, ...info })
   }
 
@@ -263,37 +275,38 @@ function selectPrimary() {
     const current = registry.get(primaryVideo)
     if (current && !finishedVideos.has(current.el)) {
       const tweetRatio = tweetVisibility(current)?.ratio ?? 0
-      if (tweetRatio >= MIN_VISIBLE_RATIO && current.ratio > 0 && viewportRatioFor(current.wrapper) > 0) {
-        return // still mostly visible — keep playing
+      if (tweetRatio >= KEEP_VISIBLE_RATIO && current.ratio > 0 && viewportRatioFor(current.wrapper) > 0) {
+        cancelPendingSelection()
+        return // retain the primary even when no new video is 50% visible
       }
-      // Dropped below the visibility threshold: stop and select another video.
-      if (!current.el.paused) current.el.pause()
-      primaryVideo.removeEventListener('ended', handlePrimaryEnded)
-      const cb = current.onPrimaryChange
-      primaryVideo = null
-      hasPrimaryVideo.value = false
-      primaryVideoHealthy.value = false
-      cb?.(false)
-      // fall through and pick a new primary
     }
-  }
-
-  const best = visibleCandidates()[0]
-  if (best) {
-    setPrimary(best.el)
-  } else if (primaryVideo) {
-    // No video's tweet is at least half visible – pause all and clear primary.
+    // Stop an outgoing primary on the geometry pass; only its replacement is debounced.
+    primaryVideo.pause()
     primaryVideo.removeEventListener('ended', handlePrimaryEnded)
-    for (const entry of registry.values()) {
-      if (!entry.el.paused) {
-        entry.el.pause()
-      }
-      entry.onPrimaryChange?.(false)
-    }
     primaryVideo = null
     hasPrimaryVideo.value = false
     primaryVideoHealthy.value = false
+    current?.onPrimaryChange?.(false)
   }
+
+  const best = visibleCandidates()[0]
+  if (!best) {
+    cancelPendingSelection()
+    return
+  }
+  // Repeated scroll/observer samples must not postpone the same candidate forever.
+  if (pendingPrimaryVideo === best.el) return
+  cancelPendingSelection()
+  pendingPrimaryVideo = best.el
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null
+    pendingPrimaryVideo = null
+    if (visibleCandidates()[0]?.el !== best.el) {
+      scheduleSelection()
+      return
+    }
+    setPrimary(best.el)
+  }, DEBOUNCE_MS)
 }
 
 /** Try to autoplay a video element (muted for browser autoplay policy) */
@@ -327,6 +340,7 @@ function handlePrimaryEnded() {
 }
 
 function setPrimary(el: HTMLVideoElement) {
+  cancelPendingSelection()
   const replay = finishedVideos.has(el)
   if (primaryVideo === el && !replay) return
 
