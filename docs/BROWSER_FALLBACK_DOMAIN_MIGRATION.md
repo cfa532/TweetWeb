@@ -10,6 +10,8 @@ all subdomains to av1. After DNS is ready, perform these steps in order:
 2. Bind the release app to `t1.<new-domain>` with `Leither mimei setdomain`,
    run on av1 from the Leither root directory.
 3. Update and deploy the Cloudflare Worker browser redirect.
+4. After cutover, retain automatic certificate renewal only for the new
+   canonical browser domain, following section 6 below.
 
 The backend share domain (`upgradeDomain`, returned by `check_upgrade`) is no
 longer the browser host. Since December 1, 2026 it is `share.inoku.uk`, an
@@ -31,6 +33,29 @@ existing domain routes, including `ww33.world`, were preserved. See the
 The earlier [October 6 record](#completed-ww33world-default-domain-switch)
 describes the previous default.
 Historical records below describe the configuration at their recorded dates.
+
+### Current certificate-renewal policy — December 11, 2026
+
+Only the latest browser domain is maintained in Certbot's automatic renewal
+set. The current certificate is `www33.shop`, covering these exact names:
+
+- `www33.shop`
+- `www.www33.shop`
+- `t1.www33.shop`
+- `tweet.www33.shop`
+
+The previous browser families `ghrwwregas.site`, `w333.space`, `w333w.site`,
+`w33w.site`, and `ww33.world` are retired from automatic certificate renewal.
+Earlier completion records saying renewal was enabled describe historical
+state; they do not override this policy. Certbot runs as a scheduled server
+job on av1. Telegram reporting only displays its result.
+
+Certificate retirement and route retirement are separate. Existing HTTP
+compatibility routes may remain. Old certificate files and any nginx references
+to them must be preserved until those HTTPS blocks are deliberately removed or
+reconfigured. Once an old certificate expires, HTTPS on that domain can show a
+certificate warning before any redirect is reached. The maintained HTTPS
+guarantee applies to the current canonical domain only.
 
 The same procedure applies to another retired family.
 Add every spelling that has actually been used to the legacy nginx host list;
@@ -59,6 +84,8 @@ https://dtweet.com/author/<author-id>
 - If retiring existing domains, redirect them to the equivalent new host,
   preserving the subdomain, route, and query string. A default-domain switch
   alone can leave existing domain routes in place.
+- Keep automatic certificate renewal only for the latest canonical browser
+  family. Preserved legacy routes do not imply continued certificate renewal.
 - Fireshare and LifeDrive routing remains unchanged. As of October 6, the
   live LifeDrive family is `lepan.org`, with dedicated `drive`, `gw`, and
   `registry` hosts. Inspect the active nginx configuration; do not restore the
@@ -348,8 +375,13 @@ curl -I https://t1.<new-domain>/
 If retirement was explicitly requested, the retired `t1` host must redirect
 to the new `t1` host, and the retired root to the new root. Otherwise preserve
 the existing routes, as in the October 6 migration. Tweet and author redirects
-must contain the hash marker. Each HTTPS response must use a valid certificate,
+must contain the hash marker. Each new canonical HTTPS response must use a valid certificate,
 return `Strict-Transport-Security: max-age=0`, and redirect to the same HTTP host.
+
+The HTTPS requirement above applies to the new canonical certificate names.
+Legacy HTTPS routes retained after retirement are best-effort only and can
+show certificate warnings when their certificates expire; an HTTP redirect
+cannot repair a certificate error that occurs before the HTTP request.
 
 Finally, confirm that Fireshare, LifeDrive, and the registry retain their routes:
 
@@ -367,6 +399,35 @@ Test one production tweet and one author link on a physical device with the
 app installed, then in a browser without app handling. The app should open for
 the first case; the browser should land on the HTTP `t1` host for the second.
 
+## 6. Retire Old Certificate Renewals After Cutover
+
+After nginx, the Leither binding, and the Worker point to the new browser
+domain, reconcile the browser-family renewal entries on av1:
+
+1. Keep `/etc/letsencrypt/renewal/<new-domain>.conf` active and retain the local
+   ACME webroot route for its certificate names. Keep `certbot.timer` enabled.
+2. Move each superseded browser domain's `.conf` file out of
+   `/etc/letsencrypt/renewal/` into a dated, root-only backup directory, such as
+   `/var/backups/letsencrypt/browser-domain-retirement-<timestamp>/`. Moving the
+   renewal configuration disables its automatic renewal without deleting keys
+   or certificates. Record the names moved and the backup location.
+3. Preserve `/etc/letsencrypt/live/` and `/etc/letsencrypt/archive/` files.
+   Do not run `certbot delete` while nginx still references an old certificate.
+   Do not disable Certbot globally or retire unrelated applications' certificates.
+4. Run the normal `certbot.service` renewal job after this change and inspect its
+   result. This uses the real configured renewal schedule and due-date rules;
+   it is not a forced renewal or a dry-run test. Report an actual failure rather
+   than merely clearing its failed state.
+5. Record the new canonical certificate and retired renewal names in this memo.
+   On the next browser-domain migration, replace the current entry rather than
+   accumulating another permanently maintained domain family.
+
+For the current cutover, retain `www33.shop.conf` and archive only the five
+superseded browser-family configurations listed in the current policy above.
+No TweetWeb build, backend publication, Worker deployment, or nginx reload is
+needed for a renewal-configuration-only change. Tests require the user's
+explicit request.
+
 ## Rollback
 
 1. Set `BROWSER_FALLBACK_ORIGIN` back to `http://t1.<old-domain>` and deploy
@@ -379,6 +440,41 @@ the first case; the browser should land on the HTTP `t1` host for the second.
 4. Keep new DNS records during diagnosis unless they are themselves the cause.
    Removing DNS first makes the failure harder to inspect.
 5. Keep the Cloudflare zone Redirect Rule disabled throughout rollback.
+6. If the old domain becomes canonical again, restore its archived renewal
+   configuration to `/etc/letsencrypt/renewal/`. Its previously retained
+   certificate may already have expired; restore valid HTTPS before relying
+   on that domain. Retire the superseded browser family's renewal entry once
+   the rollback cutover is complete.
+
+## Completed Renewal Retirement — December 11, 2026
+
+The owner confirmed that only the latest browser domain, `www33.shop`, should
+remain in automatic certificate renewal. On av1, these five files were moved
+out of `/etc/letsencrypt/renewal/`:
+
+- `ghrwwregas.site.conf`
+- `w333.space.conf`
+- `w333w.site.conf`
+- `w33w.site.conf`
+- `ww33.world.conf`
+
+Root-only rollback directory:
+`/var/backups/letsencrypt/browser-domain-retirement-20261211T093813+0800/`.
+
+The active renewal directory now contains only `www33.shop.conf`. The normal
+`certbot.service` run completed on December 11 at 09:38:18 Asia/Shanghai with
+`Result=success` and `ExecMainStatus=0`; `certbot.timer` remained active. This
+establishes that the regular renewal job completed, not that a new certificate
+was issued or that future ACME validation was exercised.
+
+The previous failure came from `ghrwwregas.site` and its `www`, `t1`, and
+`tweet` names receiving HTTP 401 during ACME webroot validation. Its renewal
+entry had survived after the domain's active nginx routing was removed.
+
+Existing certificate/key files, nginx configuration, HTTP compatibility
+routes, Leither bindings, Worker deployment, app sources, and unrelated
+services were unchanged. Old HTTPS domains may show warnings after their
+retained certificates expire. No tests or forced certificate renewals were run.
 
 ## Completed `www33.shop` Default-Domain Switch
 

@@ -211,6 +211,13 @@ Preserve the existing browser, native-client, Fireshare, and LifeDrive routes
 when doing that work. Their migration-specific diagnostics are outside the
 routine release procedure above.
 
+Automatic Certbot renewal follows only the latest browser domain, currently
+`www33.shop` and its `www`, `t1`, and `tweet` certificate names. At each domain
+cutover, archive the superseded browser-family renewal configurations using
+section 6 of the migration memo. Keep Certbot enabled for the current domain;
+do not delete certificate files still referenced by nginx. Legacy HTTP routes
+may remain, but their expired HTTPS certificates are not maintained.
+
 The following incident records are background context. Their diagnostic commands
 are not release steps and must not be run as extra publication verification.
 
