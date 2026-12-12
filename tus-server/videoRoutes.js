@@ -23,6 +23,33 @@ const MIN_BITRATE = 600;
 const REFERENCE_720P_BITRATE = 2500;
 const HLS_AUDIO_BITRATE = 128;
 const HLS_AUDIO_BITRATE_BPS = HLS_AUDIO_BITRATE * 1000;
+// One-variant master each variant's ffmpeg run writes beside its playlist. ffmpeg's HLS
+// muxer names the codecs from the encoded stream itself, which a fixed string could not
+// match across libx264, hardware encoders and copied streams.
+const HLS_CODECS_PROBE_PLAYLIST = 'codecs.m3u8';
+
+/**
+ * Writes master.m3u8 in `dir` for `variants` ({ bandwidth, width, height, uri }), each
+ * line carrying the CODECS ffmpeg named for that variant. Listing codecs lets a player such
+ * as ExoPlayer prepare from the master alone instead of first downloading part of a segment
+ * of the first variant. Each probe master is deleted so it is not stored with the stream.
+ */
+function writeMasterPlaylist(dir, variants) {
+  const lines = ['#EXTM3U', '#EXT-X-VERSION:3'];
+  for (const variant of variants) {
+    const probePath = path.join(dir, path.dirname(variant.uri), HLS_CODECS_PROBE_PLAYLIST);
+    const codecs = fs.readFileSync(probePath, 'utf8').match(/CODECS="[^"]+"/);
+    fs.unlinkSync(probePath);
+    if (!codecs) {
+      console.warn(`[HLS] ffmpeg named no codecs for ${variant.uri}`);
+    }
+    lines.push(
+      `#EXT-X-STREAM-INF:BANDWIDTH=${variant.bandwidth},RESOLUTION=${variant.width}x${variant.height}${codecs ? `,${codecs[0]}` : ''}`,
+      variant.uri
+    );
+  }
+  fs.writeFileSync(path.join(dir, 'master.m3u8'), lines.join('\n'));
+}
 const HLS_CONVERSION_CUTOFF_MB = 50;
 // A progressive video is fetched and played back as one file rather than in
 // segments, so it is capped well below the 4GB HLS ceiling and its store step
@@ -1088,6 +1115,7 @@ function createSinglePassSingleHLSCommand({
     '-hls_playlist_type vod',
     '-hls_segment_type mpegts',
     '-start_number 0',
+    '-master_pl_name master.m3u8',
     `-hls_segment_filename ${escapeShellArg(path.join(tempDir, 'segment%03d.ts'))}`,
     escapeShellArg(path.join(tempDir, 'playlist.m3u8'))
   ].filter(Boolean).join(' ');
@@ -1676,7 +1704,7 @@ async function processVideoUpload(req, res) {
       const keyframeParamsSingle = getHLSKeyframeParams(segmentDurationSingle, frameRate);
 
       let commands = [];
-      let masterPlaylist = '';
+      let masterVariants = [];
 
       if (isSingleVariant) {
         // Single variant: playlist and segments at root level (simplified HLS structure)
@@ -1684,21 +1712,20 @@ async function processVideoUpload(req, res) {
         if (canUseCopySingle) {
           // Use COPY encoder - no scaling, no re-encoding
           console.log(`[${requestId}] [HLS] Using COPY encoder for single variant (no scaling needed)`);
-          cmd = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDurationSingle} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, 'segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, 'playlist.m3u8'))}`;
+          cmd = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDurationSingle} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, 'segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, 'playlist.m3u8'))}`;
         } else {
           // Use libx264 encoder with scaling
           console.log(`[${requestId}] [HLS] Using libx264 encoder for single variant (scaling needed)`);
-          cmd = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${singleVariantWidth}:${singleVariantHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParamsSingle} -b:v ${singleVariantBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDurationSingle} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, 'segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, 'playlist.m3u8'))}`;
+          cmd = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${singleVariantWidth}:${singleVariantHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParamsSingle} -b:v ${singleVariantBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDurationSingle} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, 'segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, 'playlist.m3u8'))}`;
         }
 
         commands = [
           { cmd: cmd, variant: `${referenceDim}p`, progressStart: 50, progressEnd: 80 }
         ];
 
-        masterPlaylist = `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-STREAM-INF:BANDWIDTH=${singleVariantBitrate * 1000 + HLS_AUDIO_BITRATE_BPS},RESOLUTION=${singleVariantWidth}x${singleVariantHeight}
-playlist.m3u8`;
+        masterVariants = [
+          { bandwidth: singleVariantBitrate * 1000 + HLS_AUDIO_BITRATE_BPS, width: singleVariantWidth, height: singleVariantHeight, uri: 'playlist.m3u8' }
+        ];
 
         console.log(`[${requestId}] [HLS] Executing single-variant HLS conversion for ${referenceDim}p video...`);
       } else {
@@ -1722,15 +1749,15 @@ playlist.m3u8`;
         let cmd720p;
         if (canUseCopyDual720) {
           console.log(`[${requestId}] [HLS] Using COPY encoder for 720p variant (no scaling needed)`);
-          cmd720p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '720p/playlist.m3u8'))}`;
+          cmd720p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '720p/playlist.m3u8'))}`;
         } else {
           console.log(`[${requestId}] [HLS] Using libx264 encoder for 720p variant (scaling needed)`);
-          cmd720p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${highQualityWidth}:${highQualityHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams720} -b:v ${highQualityBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '720p/playlist.m3u8'))}`;
+          cmd720p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${highQualityWidth}:${highQualityHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams720} -b:v ${highQualityBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '720p/playlist.m3u8'))}`;
         }
 
         // 480p variant: always use libx264 (always needs scaling)
         console.log(`[${requestId}] [HLS] Using libx264 encoder for 480p variant (scaling needed)`);
-        const cmd480p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${variant480Width}:${variant480Height}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams480} -b:v ${variant480Bitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration480} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, '480p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '480p/playlist.m3u8'))}`;
+        const cmd480p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${variant480Width}:${variant480Height}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams480} -b:v ${variant480Bitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration480} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, '480p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '480p/playlist.m3u8'))}`;
 
         commands = [
           { cmd: cmd720p, variant: '720p', progressStart: 50, progressEnd: 65 },
@@ -1741,12 +1768,10 @@ playlist.m3u8`;
         const bandwidth720 = highQualityBitrate * 1000 + HLS_AUDIO_BITRATE_BPS; // video + audio
         const bandwidth480 = variant480Bitrate * 1000 + HLS_AUDIO_BITRATE_BPS;
 
-        masterPlaylist = `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth720},RESOLUTION=${highQualityWidth}x${highQualityHeight}
-720p/playlist.m3u8
-#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth480},RESOLUTION=${variant480Width}x${variant480Height}
-480p/playlist.m3u8`;
+        masterVariants = [
+          { bandwidth: bandwidth720, width: highQualityWidth, height: highQualityHeight, uri: '720p/playlist.m3u8' },
+          { bandwidth: bandwidth480, width: variant480Width, height: variant480Height, uri: '480p/playlist.m3u8' }
+        ];
 
         console.log(`[${requestId}] [HLS] Executing dual-variant HLS conversion...`);
       }
@@ -1781,7 +1806,7 @@ playlist.m3u8`;
       // Create master playlist file for all HLS conversions (needed for web browser compatibility)
       // Even single variants need master.m3u8 because web players try to load it first
       // iOS AVPlayer can handle both with and without master, but web browsers need it
-      fs.writeFileSync(path.join(tempDir, 'master.m3u8'), masterPlaylist);
+      writeMasterPlaylist(tempDir, masterVariants);
       console.log(`[${requestId}] [HLS] Created master.m3u8 (${isSingleVariant ? 'single' : 'dual'}-variant)`);
 
       const variantDescription = isSingleVariant ? `Single-variant (${referenceDim}p)` : 'Dual-variant';
@@ -2261,13 +2286,9 @@ async function processVideoUploadInternal(req, jobId) {
             frameRate,
             hasAudio: videoInfo.hasAudio
           });
-          const masterPlaylist = `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-STREAM-INF:BANDWIDTH=${singleVariantBitrate * 1000 + HLS_AUDIO_BITRATE_BPS},RESOLUTION=${singleVariantWidth}x${singleVariantHeight}
-playlist.m3u8`;
-
           directVariantDescription = `single ${normalizedReferenceDim}p`;
           expectedHlsFiles = [
+            path.join(tempDir, 'master.m3u8'),
             path.join(tempDir, 'playlist.m3u8')
           ];
           console.log(`[${jobId}] [DIRECT-HLS] Single variant: ${singleVariantWidth}x${singleVariantHeight} @ ${singleVariantBitrate}k, segment=${segmentDurationSingle}s`);
@@ -2284,8 +2305,6 @@ playlist.m3u8`;
             videoInfo && videoInfo.duration ? videoInfo.duration : 0
           );
 
-          fs.writeFileSync(path.join(tempDir, 'master.m3u8'), masterPlaylist);
-          expectedHlsFiles.push(path.join(tempDir, 'master.m3u8'));
         } else {
           const highQualityWidth = targetWidth;
           const highQualityHeight = targetHeight;
@@ -2612,27 +2631,26 @@ playlist.m3u8`;
       const keyframeParamsSingle = getHLSKeyframeParams(segmentDurationSingle, frameRate);
 
       let commands = [];
-      let masterPlaylist = '';
+      let masterVariants = [];
 
       if (isSingleVariant) {
         // Single variant: playlist and segments at root level (simplified HLS structure)
         let cmd;
         if (canUseCopySingle) {
           console.log(`[${jobId}] [HLS] Using COPY encoder for single variant (no scaling needed)`);
-          cmd = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDurationSingle} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, 'segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, 'playlist.m3u8'))}`;
+          cmd = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDurationSingle} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, 'segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, 'playlist.m3u8'))}`;
         } else {
           console.log(`[${jobId}] [HLS] Using libx264 encoder for single variant (scaling needed)`);
-          cmd = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${singleVarWidth}:${singleVarHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParamsSingle} -b:v ${singleVarBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDurationSingle} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, 'segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, 'playlist.m3u8'))}`;
+          cmd = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${singleVarWidth}:${singleVarHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParamsSingle} -b:v ${singleVarBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDurationSingle} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, 'segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, 'playlist.m3u8'))}`;
         }
 
         commands = [
           { cmd: cmd, variant: `${referenceDim}p`, progressStart: 60, progressEnd: 80 }
         ];
 
-        masterPlaylist = `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-STREAM-INF:BANDWIDTH=${singleVarBitrate * 1000 + HLS_AUDIO_BITRATE_BPS},RESOLUTION=${singleVarWidth}x${singleVarHeight}
-playlist.m3u8`;
+        masterVariants = [
+          { bandwidth: singleVarBitrate * 1000 + HLS_AUDIO_BITRATE_BPS, width: singleVarWidth, height: singleVarHeight, uri: 'playlist.m3u8' }
+        ];
 
         updateProgressSafe(jobId, 60, 'Converting to single-variant HLS...');
         console.log(`[${jobId}] [HLS] Executing single-variant HLS conversion for ${referenceDim}p video...`);
@@ -2657,15 +2675,15 @@ playlist.m3u8`;
         let cmd720p;
         if (canUseCopyDual720) {
           console.log(`[${jobId}] [HLS] Using COPY encoder for 720p variant (no scaling needed)`);
-          cmd720p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '720p/playlist.m3u8'))}`;
+          cmd720p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '720p/playlist.m3u8'))}`;
         } else {
           console.log(`[${jobId}] [HLS] Using libx264 encoder for 720p variant (scaling needed)`);
-          cmd720p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${highQualityWidth}:${highQualityHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams720} -b:v ${highQualityBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '720p/playlist.m3u8'))}`;
+          cmd720p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${highQualityWidth}:${highQualityHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams720} -b:v ${highQualityBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '720p/playlist.m3u8'))}`;
         }
 
         // 480p variant: always use libx264 (always needs scaling)
         console.log(`[${jobId}] [HLS] Using libx264 encoder for 480p variant (scaling needed)`);
-        const cmd480p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${variant480Width}:${variant480Height}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams480} -b:v ${variant480Bitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration480} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(tempDir, '480p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '480p/playlist.m3u8'))}`;
+        const cmd480p = `ffmpeg -i ${escapeShellArg(normalizedFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${variant480Width}:${variant480Height}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams480} -b:v ${variant480Bitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration480} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(tempDir, '480p/segment%03d.ts'))} ${escapeShellArg(path.join(tempDir, '480p/playlist.m3u8'))}`;
 
         commands = [
           { cmd: cmd720p, variant: '720p', progressStart: 60, progressEnd: 70 },
@@ -2676,12 +2694,10 @@ playlist.m3u8`;
         const bandwidth720 = highQualityBitrate * 1000 + HLS_AUDIO_BITRATE_BPS; // video + audio
         const bandwidth480 = variant480Bitrate * 1000 + HLS_AUDIO_BITRATE_BPS;
 
-        masterPlaylist = `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth720},RESOLUTION=${highQualityWidth}x${highQualityHeight}
-720p/playlist.m3u8
-#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth480},RESOLUTION=${variant480Width}x${variant480Height}
-480p/playlist.m3u8`;
+        masterVariants = [
+          { bandwidth: bandwidth720, width: highQualityWidth, height: highQualityHeight, uri: '720p/playlist.m3u8' },
+          { bandwidth: bandwidth480, width: variant480Width, height: variant480Height, uri: '480p/playlist.m3u8' }
+        ];
 
         updateProgressSafe(jobId, 60, 'Converting to dual-variant HLS...');
         console.log(`[${jobId}] [HLS] Executing dual-variant HLS conversion...`);
@@ -2727,7 +2743,7 @@ playlist.m3u8`;
 
       // Create master playlist file for all HLS conversions (needed for web browser compatibility)
       // Even single variants need master.m3u8 because web players try to load it first
-      fs.writeFileSync(path.join(tempDir, 'master.m3u8'), masterPlaylist);
+      writeMasterPlaylist(tempDir, masterVariants);
       console.log(`[${jobId}] [HLS] Created master.m3u8 (${isSingleVariant ? 'single' : 'dual'}-variant)`);
 
       const variantDescription = isSingleVariant ? `Single-variant (${referenceDim}p)` : 'Dual-variant';
@@ -3612,15 +3628,15 @@ async function processNormalizeVideoInternal(req, jobId) {
       let cmd720p;
       if (canUseCopy720) {
         console.log(`[${jobId}] [HLS] Using COPY encoder for 720p variant (no scaling needed)`);
-        cmd720p = `ffmpeg -i ${escapeShellArg(finalFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(hlsTempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(hlsTempDir, '720p/playlist.m3u8'))}`;
+        cmd720p = `ffmpeg -i ${escapeShellArg(finalFilePath)} -c:v copy -c:a aac -b:a ${HLS_AUDIO_BITRATE}k -fflags +genpts+igndts -bsf:v ${copyBitstreamFilter} -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(hlsTempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(hlsTempDir, '720p/playlist.m3u8'))}`;
       } else {
         console.log(`[${jobId}] [HLS] Using libx264 encoder for 720p variant (scaling needed)`);
-        cmd720p = `ffmpeg -i ${escapeShellArg(finalFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${highQualityWidth}:${highQualityHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams720} -b:v ${highQualityBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(hlsTempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(hlsTempDir, '720p/playlist.m3u8'))}`;
+        cmd720p = `ffmpeg -i ${escapeShellArg(finalFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${highQualityWidth}:${highQualityHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams720} -b:v ${highQualityBitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration720} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(hlsTempDir, '720p/segment%03d.ts'))} ${escapeShellArg(path.join(hlsTempDir, '720p/playlist.m3u8'))}`;
       }
       
       // 480p variant: always use libx264 (always needs scaling)
       console.log(`[${jobId}] [HLS] Using libx264 encoder for 480p variant (scaling needed)`);
-      const cmd480p = `ffmpeg -i ${escapeShellArg(finalFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${variant480Width}:${variant480Height}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams480} -b:v ${variant480Bitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration480} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -hls_segment_filename ${escapeShellArg(path.join(hlsTempDir, '480p/segment%03d.ts'))} ${escapeShellArg(path.join(hlsTempDir, '480p/playlist.m3u8'))}`;
+      const cmd480p = `ffmpeg -i ${escapeShellArg(finalFilePath)} -c:v ${encoderConfig.encoder} -c:a aac -vf "scale=${variant480Width}:${variant480Height}:force_original_aspect_ratio=decrease:force_divisible_by=2" ${keyframeParams480} -b:v ${variant480Bitrate}k -b:a ${HLS_AUDIO_BITRATE}k${softwareParams ? ` ${softwareParams}` : ''} -fflags +genpts+igndts -bsf:v h264_mp4toannexb -avoid_negative_ts make_zero -f hls -hls_time ${segmentDuration480} -hls_list_size 0 -hls_playlist_type vod -start_number 0 -master_pl_name ${HLS_CODECS_PROBE_PLAYLIST} -hls_segment_filename ${escapeShellArg(path.join(hlsTempDir, '480p/segment%03d.ts'))} ${escapeShellArg(path.join(hlsTempDir, '480p/playlist.m3u8'))}`;
 
       const commands = [cmd720p, cmd480p];
 
@@ -3642,14 +3658,10 @@ async function processNormalizeVideoInternal(req, jobId) {
       const bandwidth720 = highQualityBitrate * 1000 + HLS_AUDIO_BITRATE_BPS; // video + audio
       const bandwidth480 = variant480Bitrate * 1000 + HLS_AUDIO_BITRATE_BPS;
       
-      const masterPlaylist = `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth720},RESOLUTION=${highQualityWidth}x${highQualityHeight}
-720p/playlist.m3u8
-#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth480},RESOLUTION=${variant480Width}x${variant480Height}
-480p/playlist.m3u8`;
-      
-      fs.writeFileSync(path.join(hlsTempDir, 'master.m3u8'), masterPlaylist);
+      writeMasterPlaylist(hlsTempDir, [
+        { bandwidth: bandwidth720, width: highQualityWidth, height: highQualityHeight, uri: '720p/playlist.m3u8' },
+        { bandwidth: bandwidth480, width: variant480Width, height: variant480Height, uri: '480p/playlist.m3u8' }
+      ]);
       
       console.log(`[${jobId}] [SUCCESS] Dual-variant HLS conversion completed`);
 
