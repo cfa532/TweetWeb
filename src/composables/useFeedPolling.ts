@@ -5,7 +5,8 @@ type FeedPollingResult = {
     followingCandidateIds: string[]
 }
 
-const FEED_POLLING_INTERVAL_MS = 5 * 60 * 1000
+// Every 15 minutes, as the Android and iOS apps check for new tweets.
+const FEED_POLLING_INTERVAL_MS = 15 * 60 * 1000
 const feedPollingSession = {
     timer: null as ReturnType<typeof setInterval> | null,
     hasOpenedMainFeed: false,

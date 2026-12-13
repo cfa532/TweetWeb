@@ -291,6 +291,7 @@
     "loginToFollow": "フォロー状態を変更するにはログインが必要です",
     "deleteUnauthorized": "このツイートを削除する権限がありません",
     "editUnauthorized": "このツイートを編集する権限がありません",
+    "adminSessionRequired": "ログアウトして管理者として再度ログインしてから、もう一度お試しください。",
     "commentDeleteUnauthorized": "このコメントを削除する権限がありません",
     "authorNotFound": "ツイートの投稿者が見つかりません",
     "parentNotFound": "親ツイートが見つかりません",

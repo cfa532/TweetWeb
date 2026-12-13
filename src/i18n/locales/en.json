@@ -291,6 +291,7 @@
     "loginToFollow": "You must be logged in to toggle following",
     "deleteUnauthorized": "Not authorized to delete this tweet",
     "editUnauthorized": "Not authorized to edit this tweet",
+    "adminSessionRequired": "Sign out and sign in again as admin, then retry.",
     "commentDeleteUnauthorized": "Not authorized to delete this comment",
     "authorNotFound": "Tweet author not found",
     "parentNotFound": "Parent tweet not found",

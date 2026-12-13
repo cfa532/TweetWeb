@@ -227,7 +227,7 @@ onMounted(async () => {
     await restoreAfterLoad();
     await consumeShowNewQuery();
 
-    // App-wide poll for new following tweets (5 min). Singleton — also started by
+    // App-wide poll for new following tweets (15 min). Singleton — also started by
     // UserPage, so the banner stays current on either the main feed or a profile.
     stopFeedPolling = startFeedPolling(undefined, handleFeedPollingResult);
     // Scrolling back to the top consumes pending tweets directly and drops the banner.

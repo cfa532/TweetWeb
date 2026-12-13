@@ -28,6 +28,7 @@ const HEALTH_PROBE_STRICT_TIMEOUT_MS = 6000
 const FETCH_FAILURE_COOLDOWN_MS = 10 * 1000
 const LOGIN_USER_STORAGE_KEY = "user"
 const TOGGLE_MUTATION_TIMEOUT_MS = 60_000
+const RETWEET_COUNT_ATTEMPTS = 2
 const SAVED_TWEET_MUTATION_TIMEOUT_MS = 120_000
 const UPDATE_FOLLOWING_TWEETS_TIMEOUT_MS = 30_000
 const RESYNC_USER_TIMEOUT_MS = 60_000
@@ -488,6 +489,23 @@ function tweetForSessionStorage(tweet: any): any {
     return cached
 }
 
+/**
+ * A profile's tweet, pinned and saved-list caches in localStorage are keyed by the
+ * profile, so every account that signs in on this browser reads them. The like,
+ * bookmark and retweet marks are the signed-in viewer's own, so they stay out of
+ * those caches; the server's reply fills them in for whoever is viewing.
+ */
+function withoutViewerFlags(cached: any): any {
+    for (const tweet of [cached, cached?.originalTweet]) {
+        if (!tweet || typeof tweet !== 'object') continue
+        delete tweet.favorites
+        delete tweet.favoriteOverride
+        delete tweet.bookmarkOverride
+        delete tweet.viewerSavedStateAtRoot
+    }
+    return cached
+}
+
 function setLocalCache<T>(key: string, value: T) {
     const payload: ExpiringLocalCache<T> = {
         cachedAt: Date.now(),
@@ -853,9 +871,15 @@ export const useTweetStore = defineStore('tweetStore', {
          */
         async runWrite(client: any, ip: string, entry: string, params: Record<string, any>): Promise<any> {
             const owner = this._ownedAccountKey(entry, params)
+            // Other owned writes are still accepted without a session, but the backend
+            // refuses moderation without one and answers only "Session invalid". Stop
+            // before sending and tell the admin how to get a session, as the apps do.
+            const requiresSession = entry === 'admin_mutate_tweet'
+            const adminSessionRequired = () => new Error(i18n.global.t('errors.adminSessionRequired'))
             if (owner) {
                 const sid = await this._userSession(owner, ip, client)
                 if (sid) params.usersid = sid
+                else if (requiresSession) throw adminSessionRequired()
             }
             let reply = await client.RunMApp(entry, params)
             if (owner && isSessionInvalid(reply)) {
@@ -864,6 +888,8 @@ export const useTweetStore = defineStore('tweetStore', {
                 if (renewed) {
                     params.usersid = renewed
                     reply = await client.RunMApp(entry, params)
+                } else if (requiresSession) {
+                    throw adminSessionRequired()
                 }
             }
             return reply
@@ -1408,7 +1434,7 @@ export const useTweetStore = defineStore('tweetStore', {
             try {
                 const userTweets = this.tweets
                     .filter(t => t.authorId === userId)
-                    .map(t => tweetForSessionStorage(t))
+                    .map(t => withoutViewerFlags(tweetForSessionStorage(t)))
                     .sort((a, b) => (b.timestamp as number) - (a.timestamp as number))
                 setLocalCache(`tweets_${userId}`, userTweets)
             } catch (e) {
@@ -1423,7 +1449,7 @@ export const useTweetStore = defineStore('tweetStore', {
         ) {
             try {
                 const serializable = tweets.map(tweet => {
-                    const cached = tweetForSessionStorage(tweet)
+                    const cached = withoutViewerFlags(tweetForSessionStorage(tweet))
                     cached.comments = []
                     return cached
                 })
@@ -1468,15 +1494,6 @@ export const useTweetStore = defineStore('tweetStore', {
                             this.tweetIndex.set(cachedTweet.mid, cachedTweet)
                         }
                         result.push(cachedTweet)
-                    }
-                    if (
-                        cachedTweet.favoriteOverride !== undefined ||
-                        cachedTweet.bookmarkOverride !== undefined
-                    ) {
-                        this.interactionOverrides.set(cachedTweet.mid, {
-                            favorite: cachedTweet.favoriteOverride,
-                            bookmark: cachedTweet.bookmarkOverride,
-                        })
                     }
                 }
                 this.savedListTweets[key] = result
@@ -1720,7 +1737,7 @@ export const useTweetStore = defineStore('tweetStore', {
         cachePinnedTweets(userId: string, tweets: Tweet[]) {
             try {
                 const serializable = tweets.map(t => {
-                    const cached: any = tweetForSessionStorage(t)
+                    const cached: any = withoutViewerFlags(tweetForSessionStorage(t))
                     cached.comments = []
                     if (cached.originalTweet) cached.originalTweet.comments = []
                     return cached
@@ -5095,8 +5112,19 @@ export const useTweetStore = defineStore('tweetStore', {
                 }
                 client.timeout = TOGGLE_MUTATION_TIMEOUT_MS
                 const entry = direction === 1 ? "retweet_added" : "retweet_removed"
-                const ret = await this.runWrite(client, writableIp, entry, params)
-                const tweetDict = unwrapNestedV2Map(ret)
+                // Both entries key the original's retweet list by retweet id, so they are
+                // safe to repeat. Try twice, a second apart, as the apps do: one dropped
+                // call would leave the original counting a retweet that no longer exists.
+                let tweetDict: any = null
+                for (let attempt = 1; attempt <= RETWEET_COUNT_ATTEMPTS; attempt++) {
+                    try {
+                        tweetDict = unwrapNestedV2Map(await this.runWrite(client, writableIp, entry, { ...params }))
+                    } catch (error) {
+                        console.warn(`[updateRetweetCount] ${entry} attempt ${attempt}/${RETWEET_COUNT_ATTEMPTS} failed`, error)
+                    }
+                    if (tweetDict) break
+                    if (attempt < RETWEET_COUNT_ATTEMPTS) await new Promise(resolve => setTimeout(resolve, 1000))
+                }
                 if (!tweetDict) {
                     console.warn('[updateRetweetCount] Server returned invalid tweet data')
                     return null
