@@ -639,6 +639,9 @@ export const useTweetStore = defineStore('tweetStore', {
         loginFollowingIds: [] as MimeiId[],
         // Follow toggles waiting on the server; their buttons are disabled meanwhile.
         pendingFollowIds: new Set<MimeiId>(),
+        // Users a follower or following row gave up on, as on Android and iOS: rows skip
+        // them until the page is reloaded instead of waiting 15s again.
+        sessionBlockedUserIds: new Set<MimeiId>(),
         lapi: useLeitherStore(),
         // Share/app-link host from check_upgrade, without a scheme. Shared links use https://.
         shareDomain: '',

@@ -61,6 +61,11 @@ onMounted(async () => {
         }
         return
     }
+    if (tweetStore.sessionBlockedUserIds.has(props.userId)) {
+        isLoading.value = false
+        if (!canShowFollowButton.value) emit('resolve-failed', props.userId)
+        return
+    }
     try {
         const userData = await Promise.race([
             tweetStore.getUser(props.userId),
@@ -71,7 +76,9 @@ onMounted(async () => {
         console.error('Failed to load user:', error)
     } finally {
         isLoading.value = false
+        // Dropped and blocked for the session, unless kept so it can be unfollowed.
         if (!user.value && !canShowFollowButton.value) {
+            tweetStore.sessionBlockedUserIds.add(props.userId)
             emit('resolve-failed', props.userId)
         }
     }
