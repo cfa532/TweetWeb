@@ -4,7 +4,7 @@ import type { PropType } from 'vue'
 import { useRoute, useRouter } from 'vue-router';
 import { formatTimeDifference } from '@/lib';
 import { requireLoginForWritableAction } from '@/lib/authNavigation';
-import { UserAvatar } from '@/components';
+import { LoadingSpinner, UserAvatar } from '@/components';
 import { useTweetStore } from '@/stores';
 
 const props = defineProps({ 
@@ -93,16 +93,17 @@ async function onToggleFollow(event: Event) {
 }
 </script>
 <template>
-  <!-- Loading state -->
+  <!-- Loading state: a spinner in the avatar and stacked name/username bars, as on
+       Android. Bootstrap's bg-light matched the row's own background and hid it. -->
   <div v-if="isLoading" class="tweet-header d-flex align-items-start">
     <div class="avatar me-2">
-      <div class="rounded-circle bg-light" style="width: 40px; height: 40px;"></div>
+      <div class="user-row-placeholder-avatar rounded-circle">
+        <LoadingSpinner size="sm" />
+      </div>
     </div>
     <div class="user-info flex-grow-1">
-      <div class="username-alias-time">
-        <div class="bg-light rounded" style="height: 16px; width: 120px; margin-bottom: 4px;"></div>
-        <div class="bg-light rounded" style="height: 14px; width: 80px;"></div>
-      </div>
+      <div class="user-row-placeholder-bar rounded" style="height: 16px; width: 120px; margin-bottom: 6px;"></div>
+      <div class="user-row-placeholder-bar user-row-placeholder-bar-light rounded" style="height: 14px; width: 80px;"></div>
     </div>
   </div>
 
@@ -138,6 +139,23 @@ async function onToggleFollow(event: Event) {
 
 </template>
 <style>
+.user-row-placeholder-avatar {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--bs-gray-200);
+}
+
+.user-row-placeholder-bar {
+  background-color: var(--bs-gray-300);
+}
+
+.user-row-placeholder-bar-light {
+  background-color: var(--bs-gray-200);
+}
+
 .tweet-header {
   display: flex;
   align-items: center;
