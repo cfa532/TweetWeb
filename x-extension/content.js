@@ -324,6 +324,7 @@ function injectMenuItem(menu, tweetArticle) {
   if (!existingItem) return;
 
   const item = existingItem.cloneNode(true);
+  item.removeAttribute("id");
   item.setAttribute("data-quick-comment", "true");
 
   // Update label text
@@ -369,14 +370,9 @@ const observer = new MutationObserver((mutations) => {
       const menu = node.matches('[role="menu"]') ? node : node.querySelector('[role="menu"]');
       if (!menu) continue;
 
-      const openCaret = document.querySelector(
-        'article[data-testid="tweet"] [data-testid="caret"][aria-expanded="true"], ' +
-        'article[data-testid="tweet"] button[aria-haspopup="menu"][aria-expanded="true"]'
-      );
-
-      const tweetArticle = openCaret
-        ? openCaret.closest('article[data-testid="tweet"]')
-        : document.querySelector('article[data-testid="tweet"]:hover');
+      // X renders the popup outside the article and labels it with its trigger.
+      const trigger = document.getElementById(menu.getAttribute("aria-labelledby"));
+      const tweetArticle = trigger?.closest("article");
 
       if (!tweetArticle) continue;
 
