@@ -4,7 +4,8 @@ import type { PropType } from 'vue'
 import Hls from 'hls.js';
 import { useRouter } from 'vue-router';
 import { useTweetStore } from '@/stores';
-import { registerVideo, unregisterVideo, requestPlay, resumePrimary, isCoordinatorPrimary, setPrimaryVideoHealthy, markVideoFinished, type PrimaryChangeCallback } from '@/composables/useVideoPlaybackCoordinator';
+import { imagePreviewUrl } from '@/lib';
+import { registerVideo, unregisterVideo, requestPlay, resumePrimary, isCoordinatorPrimary, markVideoFinished, type PrimaryChangeCallback } from '@/composables/useVideoPlaybackCoordinator';
 import { TWEET_MEDIA_PRELOAD_STALE_EVENT, type MediaLoadState } from '@/composables/useTweetMediaLoadingCoordinator';
 import { useFeedVideoMuteSession } from '@/composables/useFeedVideoMuteSession';
 
@@ -138,6 +139,20 @@ const isInTweetList = computed(() => {
   return isInList;
 });
 
+// The uploaded poster (a JPEG of up to 200 KB in previewMid, on the video's own
+// node) is shown until the player draws its first frame, so a video that has not
+// loaded yet is not a blank box. Older videos have no poster. In the feed it is
+// requested with the video's own load state, like feed images, so off-screen rows
+// do not compete with the playing video, and kept once requested so a row going
+// idle does not drop it and fetch it again. Whether this is a feed video is only
+// known once the element is mounted.
+const posterRequested = ref(false);
+watch(() => !!vdiv.value && (!isInTweetList.value || props.mediaLoadState !== 'idle'), (load) => {
+  if (load) posterRequested.value = true;
+}, { immediate: true });
+const posterUrl = computed(() =>
+  posterRequested.value && props.media.previewMid ? imagePreviewUrl(props.media) : undefined);
+
 // Detail keeps eager loading and native controls, but shares playback ownership
 // with its embedded tweets instead of autoplaying every player independently.
 const isPlaybackCoordinated = computed(() => isInTweetDetailPage || !!isInTweetList.value);
@@ -233,13 +248,6 @@ function syncVideoReadyState() {
     // available but the video would immediately stall — clearing the spinner
     // at this point creates a visible gap before 'waiting' fires again.
   }
-  if (el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
-    // HAVE_FUTURE_DATA only means that some data is buffered. It does not mean
-    // playback has resumed after a `waiting`/`stalled` event, so leave the UI
-    // buffering state to the `playing` and playback-progress handlers.
-    // The coordinator can still use this as a bandwidth-health signal.
-    reportPrimaryHealth(true);
-  }
 }
 
 function markVideoBuffering() {
@@ -260,15 +268,6 @@ function playCoordinatedVideo(videoElement: HTMLVideoElement) {
       showPlayOverlay.value = true;
     });
   });
-}
-
-// Tell the loading coordinator whether the feed primary has enough forward data
-// to play without stalling, so offscreen preloads can be deferred until it does.
-// Only the current primary reports; the guard makes a demoted instance a no-op.
-function reportPrimaryHealth(healthy: boolean) {
-  const el = video.value;
-  if (!el || !isPlaybackCoordinated.value || !isCoordinatorPrimary(el)) return;
-  setPrimaryVideoHealthy(el, healthy);
 }
 
 // Only the feed shares a mute preference across videos. Detail view and the
@@ -942,6 +941,10 @@ watch(() => props.mediaLoadState, (state) => {
   }
 
   if (isHLS.value && hls) {
+    // A video that is not playing needs only its opening segment (see
+    // FRAG_BUFFERED). Resuming one that has it would fetch the next segment at
+    // every scroll stop or visibility change.
+    if (!isCoordinatorPrimary(video.value) && video.value.buffered.length > 0) return;
     debugVideoLoad(state === 'visible' ? 'resume visible hls' : 'resume preload hls');
     hls.startLoad(-1);
     syncVideoReadyState();
@@ -1262,6 +1265,13 @@ function setupHLSWithJS(videoElement: HTMLVideoElement, setupToken: number) {
         if (setupToken !== hlsSetupToken || !shouldLoadFeedMedia()) return;
         syncVideoReadyState();
         clearCoverFrame(true);
+        // A feed video that is not playing (preloaded off screen, or on screen but
+        // not the primary) needs only its opening segment to start at once; it
+        // would otherwise buffer ~30 s ahead against the playing video. Promotion
+        // to primary resumes loading.
+        if (isInTweetList.value && !isCoordinatorPrimary(videoElement) && !pendingUserPlayRequest) {
+          hls?.stopLoad();
+        }
       });
 
       hls.on(Hls.Events.BUFFER_APPENDED, () => {
@@ -2425,7 +2435,6 @@ async function handleHLSFatalError(data: any, sourceName: string, currentUrl: st
 function stopVideo() {
   const currentVideo = video.value;
   hlsSetupToken += 1;
-  reportPrimaryHealth(false);
   if (isInTweetList.value) {
     debugVideoLoad('stop and release');
   }
@@ -2488,6 +2497,7 @@ function stopVideo() {
           :controls="showControls"
           :controlslist="showControls ? controls : undefined"
           :preload="videoPreload"
+          :poster="posterUrl"
           playsinline
           webkit-playsinline
           x5-playsinline

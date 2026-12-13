@@ -1153,7 +1153,9 @@ export const useTweetStore = defineStore('tweetStore', {
                             fileName: e.fileName,
                             downloadable: tweet.downloadable,
                             size: e.size,
-                            aspectRatio: e.aspectRatio
+                            aspectRatio: e.aspectRatio,
+                            // Feed image preview or video poster (contract: previewMid).
+                            previewMid: e.previewMid
                         }
                     })
                 }

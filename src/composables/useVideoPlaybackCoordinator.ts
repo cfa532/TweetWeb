@@ -22,18 +22,44 @@ import { ref } from 'vue'
 export type PrimaryChangeCallback = (isPrimary: boolean) => void
 
 /**
- * Reactive bridge to the media-loading coordinator. Preloads (offscreen video
- * or image) wait until the primary is healthy — unless no primary exists, in
- * which case there is nothing to prioritize and preloads proceed.
+ * Reactive bridge to the media-loading coordinator: the off-screen video preload
+ * waits until the primary is healthy, unless no primary exists, in which case
+ * there is nothing to prioritize and it proceeds.
+ *
+ * Healthy is earned once the primary has spare bandwidth (the same 10 s buffer
+ * the idle image preload waits for) and lost when the primary stalls, drops its
+ * media (the player stopping or releasing it) or is replaced. It is not
+ * re-measured on every buffer change: a playing primary's buffer drains and
+ * refills by a segment at a time, and following that would start and cancel the
+ * preload over and over.
  */
 export const primaryVideoHealthy = ref(false)
 export const hasPrimaryVideo = ref(false)
 
-/** Update the global primary-health flag. Only the current primary may set it,
- *  so a stale/demoted VideoJS instance can't keep preloads blocked or unblock them. */
-export function setPrimaryVideoHealthy(el: HTMLVideoElement, healthy: boolean) {
-  if (primaryVideo !== el) return
-  primaryVideoHealthy.value = healthy
+const PRIMARY_HEALTH_EVENTS = ['progress', 'timeupdate', 'canplay', 'pause'] as const
+const PRIMARY_UNHEALTHY_EVENTS = ['waiting', 'emptied'] as const
+
+function earnPrimaryHealth(this: HTMLVideoElement) {
+  if (primaryVideo !== this || primaryVideoHealthy.value) return
+  if (primaryVideoHasSpareBandwidth()) primaryVideoHealthy.value = true
+}
+
+function losePrimaryHealth(this: HTMLVideoElement, event: Event) {
+  if (primaryVideo !== this) return
+  // 'waiting' also fires on every seek, including the rewind of a looping
+  // primary; only a wait during playback is a stall.
+  if (event.type === 'waiting' && this.seeking) return
+  primaryVideoHealthy.value = false
+}
+
+function watchPrimaryHealth(el: HTMLVideoElement) {
+  for (const event of PRIMARY_HEALTH_EVENTS) el.addEventListener(event, earnPrimaryHealth)
+  for (const event of PRIMARY_UNHEALTHY_EVENTS) el.addEventListener(event, losePrimaryHealth)
+}
+
+function unwatchPrimaryHealth(el: HTMLVideoElement) {
+  for (const event of PRIMARY_HEALTH_EVENTS) el.removeEventListener(event, earnPrimaryHealth)
+  for (const event of PRIMARY_UNHEALTHY_EVENTS) el.removeEventListener(event, losePrimaryHealth)
 }
 
 interface VideoEntry {
@@ -119,6 +145,7 @@ export function unregisterVideo(el: HTMLVideoElement) {
     finishedVideos.delete(el)
     if (primaryVideo === el) {
       el.removeEventListener('ended', handlePrimaryEnded)
+      unwatchPrimaryHealth(el)
       primaryVideo = null
       hasPrimaryVideo.value = false
       primaryVideoHealthy.value = false
@@ -283,6 +310,7 @@ function selectPrimary() {
     // Stop an outgoing primary on the geometry pass; only its replacement is debounced.
     primaryVideo.pause()
     primaryVideo.removeEventListener('ended', handlePrimaryEnded)
+    unwatchPrimaryHealth(primaryVideo)
     primaryVideo = null
     hasPrimaryVideo.value = false
     primaryVideoHealthy.value = false
@@ -347,6 +375,7 @@ function setPrimary(el: HTMLVideoElement) {
   // Clean up ended listener on old primary
   if (primaryVideo) {
     primaryVideo.removeEventListener('ended', handlePrimaryEnded)
+    unwatchPrimaryHealth(primaryVideo)
   }
 
   primaryVideo = el
@@ -359,6 +388,7 @@ function setPrimary(el: HTMLVideoElement) {
   hasPrimaryVideo.value = true
   // A newly promoted primary must earn healthy status before preloads resume.
   primaryVideoHealthy.value = false
+  watchPrimaryHealth(el)
 
   // Pause and deactivate every other video
   for (const entry of registry.values()) {
@@ -374,6 +404,9 @@ function setPrimary(el: HTMLVideoElement) {
   const newEntry = registry.get(el)
   newEntry?.onPrimaryChange?.(true)
   autoplayElement(el)
+  // A video promoted fully buffered may fire none of the health events. Checked
+  // after autoplay starts: while still paused it would count as idle and pass.
+  earnPrimaryHealth.call(el)
 
   // When this video ends, advance to the next sibling in the same tweet
   el.addEventListener('ended', handlePrimaryEnded, { once: true })
