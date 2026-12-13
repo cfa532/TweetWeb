@@ -95,7 +95,8 @@
     "pinned": "Pinned",
     "follow": "Follow",
     "unfollow": "Unfollow",
-    "followActionFailed": "Failed to update follow status"
+    "followFailed": "Could not follow {name}. Please try again.",
+    "unfollowFailed": "Could not unfollow {name}. Please try again."
   },
   "tweet": {
     "noMorePosts": "No more posts",

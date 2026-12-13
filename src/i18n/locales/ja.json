@@ -95,7 +95,8 @@
     "pinned": "ピン留め",
     "follow": "フォロー",
     "unfollow": "フォロー解除",
-    "followActionFailed": "フォロー状態の更新に失敗しました"
+    "followFailed": "{name} をフォローできませんでした。もう一度お試しください。",
+    "unfollowFailed": "{name} のフォローを解除できませんでした。もう一度お試しください。"
   },
   "tweet": {
     "noMorePosts": "これ以上の投稿はありません",

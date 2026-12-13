@@ -109,7 +109,8 @@ async function onToggleFollow(event: Event) {
     } catch (error) {
         localIsFollowing.value = previous
         console.error('Failed to toggle following:', error, { mid: user.value?.mid, username: user.value?.username })
-        alertStore.error(t('profile.followActionFailed'), { persistent: true })
+        const name = user.value?.name || user.value?.username || props.userId
+        alertStore.error(t(previous ? 'profile.unfollowFailed' : 'profile.followFailed', { name }), { persistent: true })
     } finally {
         isTogglingFollow.value = false
     }
