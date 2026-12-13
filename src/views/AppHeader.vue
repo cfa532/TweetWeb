@@ -1,18 +1,14 @@
 <script lang="ts" setup>
 import { watch, onMounted, ref, computed } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
-import { useI18n } from 'vue-i18n';
 import { useTweetStore } from "@/stores";
-import { useAlertStore } from '@/stores/alert.store';
 import { DownloadPrompt, DownloadModal, UserAvatar } from '@/components';
 import { formatTimeDifference, avatarSrc } from '@/lib';
 import { redirectGuestToLogin, requireLoginForWritableAction } from '@/lib/authNavigation';
 
-const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const tweetStore = useTweetStore()
-const alertStore = useAlertStore()
 const isLoggedIn = computed(() => !!tweetStore.loginUser)
 
 const emit = defineEmits<{ (e: 'refresh'): void }>()
@@ -54,11 +50,10 @@ const profileHeaderDisplayName = computed(() => {
     return ''
 })
 
-/** Profile header follow: same source as UserRow — `getFollowings(loginUser)` (not store.followings / guest seed). */
+/** Profile header follow: reads the store's `loginFollowingIds`, shared with every UserRow. */
 const FOLLOW_PROFILE_DEBOUNCE_MS = 600
-const loginFollowingIds = ref<MimeiId[]>([])
-const localIsFollowing = ref(false)
-const isTogglingProfileFollow = ref(false)
+const isFollowingProfile = computed(() => !!userId.value && tweetStore.isFollowing(userId.value))
+const isTogglingProfileFollow = computed(() => !!userId.value && tweetStore.isFollowPending(userId.value))
 let profileFollowCooldownUntil = 0
 
 const canShowProfileFollowBtn = computed(
@@ -67,34 +62,13 @@ const canShowProfileFollowBtn = computed(
         (!tweetStore.loginUser || user.value.mid !== tweetStore.loginUser.mid),
 )
 
-function syncFollowButtonFromServerList() {
-    const id = userId.value
-    if (!id || !tweetStore.loginUser || id === tweetStore.loginUser.mid) {
-        localIsFollowing.value = false
-        return
-    }
-    localIsFollowing.value = loginFollowingIds.value.includes(id)
-}
-
-async function refreshLoginFollowingIds() {
-    if (!tweetStore.loginUser) {
-        loginFollowingIds.value = []
-        syncFollowButtonFromServerList()
-        return
-    }
-    try {
-        loginFollowingIds.value = await tweetStore.getFollowings(tweetStore.loginUser.mid)
-    } catch (e) {
-        console.warn('[AppHeader] refreshLoginFollowingIds failed', e)
-        loginFollowingIds.value = []
-    }
-    syncFollowButtonFromServerList()
-}
-
+// Refresh the signed-in user's followings when the profile or the login changes.
 watch(
     () => [userId.value, tweetStore.loginUser?.mid] as const,
     () => {
-        void refreshLoginFollowingIds()
+        tweetStore.loadLoginFollowings().catch((e) => {
+            console.warn('[AppHeader] loadLoginFollowings failed', e)
+        })
     },
     { immediate: true },
 )
@@ -108,25 +82,9 @@ async function onProfileToggleFollow(event: Event) {
     if (now < profileFollowCooldownUntil) return
     profileFollowCooldownUntil = now + FOLLOW_PROFILE_DEBOUNCE_MS
 
-    const previous = localIsFollowing.value
-    localIsFollowing.value = !previous
-    isTogglingProfileFollow.value = true
     try {
-        const nextState = await tweetStore.toggleFollowing(user.value.mid, !previous)
-        localIsFollowing.value = nextState
-        const id = user.value.mid
-        if (nextState && !loginFollowingIds.value.includes(id)) {
-            loginFollowingIds.value = [...loginFollowingIds.value, id]
-        } else if (!nextState) {
-            loginFollowingIds.value = loginFollowingIds.value.filter((x) => x !== id)
-        }
-    } catch (error) {
-        localIsFollowing.value = previous
-        console.error('Failed to toggle following:', error, { mid: user.value?.mid, username: user.value?.username })
-        const name = user.value?.name || user.value?.username || user.value?.mid
-        alertStore.error(t(previous ? 'profile.unfollowFailed' : 'profile.followFailed', { name }), { persistent: true })
+        await tweetStore.toggleFollowing(user.value.mid)
     } finally {
-        isTogglingProfileFollow.value = false
         profileFollowCooldownUntil = Math.max(profileFollowCooldownUntil, Date.now() + FOLLOW_PROFILE_DEBOUNCE_MS)
     }
 }
@@ -488,11 +446,11 @@ async function onAccountAvatarError() {
                 v-if="canShowProfileFollowBtn"
                 type="button"
                 class="profile-follow-btn"
-                :class="{ 'is-following': localIsFollowing }"
+                :class="{ 'is-following': isFollowingProfile }"
                 :disabled="isTogglingProfileFollow"
                 @click="onProfileToggleFollow"
             >
-                {{ localIsFollowing ? $t('profile.unfollow') : $t('profile.follow') }}
+                {{ isFollowingProfile ? $t('profile.unfollow') : $t('profile.follow') }}
             </button>
         </div>
     </div>

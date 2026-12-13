@@ -139,6 +139,9 @@ function unwrapNestedV2Map(response: any): Record<string, any> | null {
     return current && typeof current === 'object' ? current : null
 }
 
+/** The in-flight load of the signed-in user's followings, shared by every screen that asks. */
+let loginFollowingsLoad: { mid: MimeiId; promise: Promise<void> } | null = null
+
 /**
  * Comma-separated ids from `VITE_DEFAULT_FOLLOWINGS`: same role as iOS `AppConfig.alphaId` /
  * `Gadget.getAlphaIds()` — guest following seed and post-register auto-follow targets.
@@ -631,6 +634,11 @@ export const useTweetStore = defineStore('tweetStore', {
         originalTweetIndex: new Map<string, Tweet>(),  // O(1) lookup by mid
         users: new Map<MimeiId, User>(),
         _followings: [] as MimeiId[],
+        // The signed-in user's own followings, the single source for every Follow button.
+        // Unlike `_followings` (guest seed and visited authors), this is the server's list.
+        loginFollowingIds: [] as MimeiId[],
+        // Follow toggles waiting on the server; their buttons are disabled meanwhile.
+        pendingFollowIds: new Set<MimeiId>(),
         lapi: useLeitherStore(),
         // Share/app-link host from check_upgrade, without a scheme. Shared links use https://.
         shareDomain: '',
@@ -693,7 +701,13 @@ export const useTweetStore = defineStore('tweetStore', {
                 sessionStorage.setItem("followings", JSON.stringify(state._followings))
             }
             return state._followings
-        }
+        },
+
+        /** Whether the signed-in user follows [userId], per `loginFollowingIds`. */
+        isFollowing: (state) => (userId: MimeiId) => state.loginFollowingIds.includes(userId),
+
+        /** Whether a follow toggle for [userId] is waiting on the server. */
+        isFollowPending: (state) => (userId: MimeiId) => state.pendingFollowIds.has(userId),
     },
     actions: {
         /** Query the app itself; an HTTP HEAD only proves that the node is alive. */
@@ -4259,6 +4273,7 @@ export const useTweetStore = defineStore('tweetStore', {
             clearStoredLoginUser()
             this._user = null
             this._followings = []
+            this.loginFollowingIds = []
             this.tweets = []
             this.tweetIndex.clear()
             this.interactionOverrides.clear()
@@ -4288,57 +4303,98 @@ export const useTweetStore = defineStore('tweetStore', {
         },
 
         /**
-         * Sets whether the signed-in user follows the target user.
+         * Loads the signed-in user's followings into `loginFollowingIds`. Screens call it
+         * when they open, as they each used to fetch their own copy; concurrent calls for
+         * the same user share one request.
          */
-        async toggleFollowing(followingId: MimeiId, wanted: boolean): Promise<boolean> {
+        async loadLoginFollowings(): Promise<void> {
+            const mid = this.loginUser?.mid
+            if (!mid) {
+                this.loginFollowingIds = []
+                return
+            }
+            if (loginFollowingsLoad?.mid !== mid) {
+                const promise = this.getFollowings(mid)
+                    .then(ids => {
+                        if (this.loginUser?.mid === mid) this.loginFollowingIds = ids
+                    })
+                    .finally(() => {
+                        if (loginFollowingsLoad?.promise === promise) loginFollowingsLoad = null
+                    })
+                loginFollowingsLoad = { mid, promise }
+            }
+            await loginFollowingsLoad.promise
+        },
+
+        /**
+         * Follows or unfollows [followingId] for the signed-in user. The one follow action
+         * behind every Follow button: the button flips at once, then takes the server's
+         * answer; a failed write rolls it back and names the user in a lasting alert.
+         */
+        async toggleFollowing(followingId: MimeiId): Promise<void> {
             const loginUser = this.loginUser
             if (!loginUser) {
                 throw new Error(i18n.global.t('errors.loginToFollow'))
             }
+            if (this.pendingFollowIds.has(followingId)) return
 
-            const writableIp = await this.resolveWritableHostIp(loginUser)
-            const homeClient = createPooledClient(writableIp, this.lapi.connectionPool)
-            homeClient.timeout = TOGGLE_MUTATION_TIMEOUT_MS
-            const targetRoot = this.getCachedUserForDisplay(followingId)?.hostIds?.[0]
-            const ret = await this.runWrite(homeClient, writableIp, "toggle_following", {
-                aid: this.appId,
-                ver: "last",
-                version: "v2",
-                followingid: followingId,
-                ...(targetRoot ? { followingid_hostid: targetRoot } : {}),
-                userid: loginUser.mid,
-                isfollowing: rpcBool(wanted),
-            })
+            const wanted = !this.loginFollowingIds.includes(followingId)
+            this.pendingFollowIds.add(followingId)
+            this._setLoginFollowing(followingId, wanted)
 
-            const isFollowing = parseToggleFollowedV2Result(ret)
-            this.adoptWriteRouteForReads(loginUser, writableIp)
+            try {
+                const writableIp = await this.resolveWritableHostIp(loginUser)
+                const homeClient = createPooledClient(writableIp, this.lapi.connectionPool)
+                homeClient.timeout = TOGGLE_MUTATION_TIMEOUT_MS
+                const targetRoot = this.getCachedUserForDisplay(followingId)?.hostIds?.[0]
+                const ret = await this.runWrite(homeClient, writableIp, "toggle_following", {
+                    aid: this.appId,
+                    ver: "last",
+                    version: "v2",
+                    followingid: followingId,
+                    ...(targetRoot ? { followingid_hostid: targetRoot } : {}),
+                    userid: loginUser.mid,
+                    isfollowing: rpcBool(wanted),
+                })
 
-            const hadFollowingsCache = this._followings.length > 0
-            const wasFollowing = this._followings.includes(followingId)
+                const isFollowing = parseToggleFollowedV2Result(ret)
+                this.adoptWriteRouteForReads(loginUser, writableIp)
+                this._setLoginFollowing(followingId, isFollowing)
 
-            if (hadFollowingsCache) {
-                if (isFollowing && !wasFollowing) {
-                    this._followings.push(followingId)
-                } else if (!isFollowing && wasFollowing) {
-                    this._followings = this._followings.filter(id => id !== followingId)
+                const targetUser = this.users.get(followingId)
+
+                const followDelta = isFollowing ? 1 : -1
+                if (this.loginUser) {
+                    this.loginUser.followingCount = Math.max(0, (this.loginUser.followingCount ?? 0) + followDelta)
+                    this.users.set(this.loginUser.mid, this.loginUser)
                 }
-                sessionStorage.setItem("followings", JSON.stringify(this._followings))
-            }
+                if (targetUser) {
+                    targetUser.followersCount = Math.max(0, (targetUser.followersCount ?? 0) + followDelta)
+                    setStoredUser(followingId, targetUser)
+                }
 
-            const targetUser = this.users.get(followingId)
-
-            const followDelta = isFollowing ? 1 : -1
-            if (this.loginUser) {
-                this.loginUser.followingCount = Math.max(0, (this.loginUser.followingCount ?? 0) + followDelta)
-                this.users.set(this.loginUser.mid, this.loginUser)
+                setStoredLoginUser(this.loginUser)
+            } catch (error) {
+                this._setLoginFollowing(followingId, !wanted)
+                console.error('[toggleFollowing] failed:', error, { followingId })
+                const target = this.getCachedUserForDisplay(followingId)
+                const name = target?.name || target?.username || followingId
+                useAlertStore().error(
+                    i18n.global.t(wanted ? 'profile.followFailed' : 'profile.unfollowFailed', { name }),
+                    { persistent: true },
+                )
+            } finally {
+                this.pendingFollowIds.delete(followingId)
             }
-            if (targetUser) {
-                targetUser.followersCount = Math.max(0, (targetUser.followersCount ?? 0) + followDelta)
-                setStoredUser(followingId, targetUser)
-            }
+        },
 
-            setStoredLoginUser(this.loginUser)
-            return isFollowing
+        _setLoginFollowing(userId: MimeiId, following: boolean) {
+            const has = this.loginFollowingIds.includes(userId)
+            if (following && !has) {
+                this.loginFollowingIds = [...this.loginFollowingIds, userId]
+            } else if (!following && has) {
+                this.loginFollowingIds = this.loginFollowingIds.filter(id => id !== userId)
+            }
         },
 
         /**

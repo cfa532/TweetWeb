@@ -17,7 +17,6 @@ const userId = computed(() => route.params.userId as MimeiId)
 const loadedUserId = ref<MimeiId | undefined>(userId.value)
 const tweetStore = useTweetStore()
 const followerIds = ref([] as MimeiId[])
-const loginFollowingIds = ref([] as MimeiId[])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const currentIndex = ref(0)
@@ -111,11 +110,8 @@ async function loadFollowers(targetUserId: MimeiId) {
     isLoading.value = true
 
     try {
-        if (tweetStore.loginUser) {
-            loginFollowingIds.value = await tweetStore.getFollowings(tweetStore.loginUser.mid)
-        } else {
-            loginFollowingIds.value = []
-        }
+        // Follow buttons read the signed-in user's followings from the store.
+        await tweetStore.loadLoginFollowings()
 
         // Load all follower IDs with a 15-second timeout. Show empty state on timeout
         // instead of reloading the page — the reload was disruptive (could fire even
@@ -164,15 +160,6 @@ watch(() => route.params.userId, async (newUserId) => {
     window.addEventListener('scroll', handleScroll, { passive: true })
 })
 
-function handleFollowToggled(payload: { userId: MimeiId; isFollowing: boolean }) {
-    const exists = loginFollowingIds.value.includes(payload.userId)
-    if (payload.isFollowing && !exists) {
-        loginFollowingIds.value = [...loginFollowingIds.value, payload.userId]
-    } else if (!payload.isFollowing && exists) {
-        loginFollowingIds.value = loginFollowingIds.value.filter(id => id !== payload.userId)
-    }
-}
-
 function handleResolveFailed(userId: MimeiId) {
     followerIds.value = followerIds.value.filter(id => id !== userId)
 }
@@ -196,10 +183,8 @@ onUnmounted(() => {
             <UserRow
                 v-for="userId in visibleUserIds"
                 :userId="userId"
-                :isFollowing="loginFollowingIds.includes(userId)"
                 :showFollowButton="isLoggedIn"
                 :key="userId"
-                @follow-toggled="handleFollowToggled"
                 @resolve-failed="handleResolveFailed"
                 class="user-row"
             />

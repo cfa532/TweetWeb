@@ -1,38 +1,32 @@
 <script setup lang="ts">
-import { onMounted, ref, watch, computed } from 'vue';
+import { onMounted, ref, computed } from 'vue';
 import type { PropType } from 'vue'
 import { useRoute, useRouter } from 'vue-router';
 import { formatTimeDifference } from '@/lib';
 import { requireLoginForWritableAction } from '@/lib/authNavigation';
 import { UserAvatar } from '@/components';
 import { useTweetStore } from '@/stores';
-import { useAlertStore } from '@/stores/alert.store';
-import { useI18n } from 'vue-i18n';
-
-const { t } = useI18n();
 
 const props = defineProps({ 
     userId: {type: String as PropType<MimeiId>, required: true},
     showDetail: {type: Boolean, required: false, default: true},
     showFollowButton: {type: Boolean, required: false, default: false},
-    isFollowing: {type: Boolean, required: false, default: false},
 })
 const emit = defineEmits<{
-  (e: 'follow-toggled', payload: { userId: MimeiId; isFollowing: boolean }): void
   (e: 'resolve-failed', userId: MimeiId): void
 }>()
 const router = useRouter()
 const route = useRoute()
 const tweetStore = useTweetStore()
-const alertStore = useAlertStore()
 const user = ref<User | null>(null)
 const isLoading = ref(true)
-const localIsFollowing = ref(false)
-const isTogglingFollow = ref(false)
+// Follow state lives in the store, shared with the profile header and other lists.
+const isFollowing = computed(() => tweetStore.isFollowing(props.userId))
+const isTogglingFollow = computed(() => tweetStore.isFollowPending(props.userId))
 
 const canShowFollowButton = computed(() => {
   return props.showFollowButton &&
-    (!!user.value || localIsFollowing.value || isTogglingFollow.value) &&
+    (!!user.value || isFollowing.value || isTogglingFollow.value) &&
     props.userId !== tweetStore.loginUser?.mid
 })
 
@@ -53,10 +47,6 @@ if (cachedUser) {
     user.value = cachedUser
     isLoading.value = false
 }
-
-watch(() => props.isFollowing, (value) => {
-    localIsFollowing.value = value
-}, { immediate: true })
 
 onMounted(async () => {
     // A persisted cache copy has no providerIp/client (stripped on write), so it
@@ -94,26 +84,12 @@ function openUserPage(userId: string) {
 
 async function onToggleFollow(event: Event) {
     event.stopPropagation()
-    if (isTogglingFollow.value || (!user.value && !localIsFollowing.value)) return
+    if (isTogglingFollow.value || (!user.value && !isFollowing.value)) return
     if (!requireLoginForWritableAction(!!tweetStore.loginUser, router, route.fullPath)) return
 
-    const previous = localIsFollowing.value
-    localIsFollowing.value = !previous
-    isTogglingFollow.value = true
-
-    try {
-        const nextState = await tweetStore.toggleFollowing(props.userId, !previous)
-        localIsFollowing.value = nextState
-        emit('follow-toggled', { userId: props.userId, isFollowing: nextState })
-        if (!nextState && !user.value) emit('resolve-failed', props.userId)
-    } catch (error) {
-        localIsFollowing.value = previous
-        console.error('Failed to toggle following:', error, { mid: user.value?.mid, username: user.value?.username })
-        const name = user.value?.name || user.value?.username || props.userId
-        alertStore.error(t(previous ? 'profile.unfollowFailed' : 'profile.followFailed', { name }), { persistent: true })
-    } finally {
-        isTogglingFollow.value = false
-    }
+    await tweetStore.toggleFollowing(props.userId)
+    // An unresolvable user's row was kept only so it could be unfollowed.
+    if (!isFollowing.value && !user.value) emit('resolve-failed', props.userId)
 }
 </script>
 <template>
@@ -152,11 +128,11 @@ async function onToggleFollow(event: Event) {
     <button
       v-if="canShowFollowButton"
       class="follow-btn"
-      :class="{ 'is-following': localIsFollowing }"
+      :class="{ 'is-following': isFollowing }"
       :disabled="isTogglingFollow"
       @click.stop="onToggleFollow"
     >
-      {{ localIsFollowing ? $t('profile.unfollow') : $t('profile.follow') }}
+      {{ isFollowing ? $t('profile.unfollow') : $t('profile.follow') }}
     </button>
   </div>
 
