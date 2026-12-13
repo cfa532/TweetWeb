@@ -187,6 +187,7 @@
     "tweetUploaded": "ツイートのアップロードに成功しました！",
     "uploadSizeExceeds": "アップロード合計サイズが4GB制限を超えています。",
     "emptyFile": "ファイル {name} は空です。元のファイルを選択して、もう一度お試しください。",
+    "videoFileReadFailed": "{name} を読み込めませんでした。下書きから削除し、添付ボタンから元のファイルを選び直してください。",
     "heicConversionFailed": "HEIC ファイル {name} を変換できませんでした。もう一度お試しいただくか、JPEG または PNG を選択してください。",
     "fileTooLarge": "ファイル {name} が大きすぎます。最大サイズは4GBです。",
     "networkError": "{name} のアップロード中にネットワークエラー",

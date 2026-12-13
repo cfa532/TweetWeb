@@ -5,7 +5,7 @@ import { Loading, Preview, CidPreview } from '@/views'
 import { useTweetStore, useAlertStore } from '@/stores'
 import { useRoute, useRouter } from 'vue-router';
 import { CidModal } from '@/views'
-import { uploadVideo, getVideoAspectRatio, getImageAspectRatio, getMediaType, isHeicFile, convertHeicToJpeg } from '@/utils/uploadUtils'
+import { uploadVideo, VideoFileReadError, getVideoAspectRatio, getImageAspectRatio, getMediaType, isHeicFile, convertHeicToJpeg } from '@/utils/uploadUtils'
 import { attachmentReferenceId, MEDIA_TYPES, isVideoType, isImageType } from '@/lib'
 import { requireLoginForWritableAction } from '@/lib/authNavigation'
 import { UserAvatar } from '@/components'
@@ -143,7 +143,7 @@ function newRequestId(): string {
 
 // Utility function to determine if an error is retryable
 function isRetryableError(error: any): boolean {
-  if (!error) return false;
+  if (!error || error instanceof VideoFileReadError) return false;
 
   const errorMessage = error instanceof Error ? error.message : String(error);
   const retryablePatterns = [
@@ -318,6 +318,7 @@ async function uploadAttachedFiles(
             backendVideoAspectRatio = videoResult.aspectRatio;
             uploadProgress.set(file, 100);
           } catch (error) {
+            if (error instanceof VideoFileReadError) throw error;
             // tus-server is optional. Its upload or conversion failure must not
             // prevent publishing the original video through the release app.
             console.warn('[CLIENT-VIDEO-UPLOAD] tus-server failed; uploading original video through IPFS:', error);
@@ -359,6 +360,10 @@ async function uploadAttachedFiles(
 
     } catch (error) {
       console.error(`Error uploading file ${file.name}:`, error);
+      if (error instanceof VideoFileReadError) {
+        results.push({ status: 'rejected', reason: error });
+        continue;
+      }
       
       // Provide more specific error messages
       const errorMessage = error instanceof Error ? error.message : t('common.operationFailed');
@@ -409,9 +414,13 @@ async function onSubmit() {
     }
     const uploadAuthor = await resolveEditAuthor()
     if (filesUpload.value.length > 0) {
-      const uploaded = (await uploadAttachedFiles(filesUpload.value, uploadAuthor))
-        .filter((v) => v.status === 'fulfilled')
-      if (uploaded.length < filesUpload.value.length) {
+      const failed = (await uploadAttachedFiles(filesUpload.value, uploadAuthor))
+        .find(result => result.status === 'rejected')
+      if (failed?.reason instanceof VideoFileReadError) {
+        submitError.value = t('editor.videoFileReadFailed', { name: failed.reason.fileName })
+        return
+      }
+      if (failed) {
         throw new Error(t('errors.attachmentsFailed'))
       }
     }
@@ -625,6 +634,10 @@ async function onSelect(e: Event) {
 
     // Copied first: a drop's file list is emptied once this handler awaits.
     const picked = Array.from(files);
+    // Let the picker fire change again when the user reattaches the same file.
+    if (e.target instanceof HTMLInputElement && e.target.type === 'file') {
+      e.target.value = '';
+    }
     for (let i = 0; i < picked.length; i++) {
       let file = picked[i];
 

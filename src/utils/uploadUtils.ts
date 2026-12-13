@@ -10,6 +10,12 @@ export interface VideoUploadResponse {
   message?: string;
 }
 
+export class VideoFileReadError extends Error {
+  constructor(public readonly fileName: string, public readonly cause: unknown) {
+    super('Could not read the selected video file');
+  }
+}
+
 function formatFileSizeMB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)}MB`;
 }
@@ -361,8 +367,11 @@ export async function uploadVideo(
               size: input.size,
               async slice(start: number, end: number) {
                 const chunk = input.slice(start, end);
+                const bytes = await chunk.arrayBuffer().catch((error: unknown) => {
+                  throw new VideoFileReadError(input.name, error);
+                });
                 return {
-                  value: new Blob([await chunk.arrayBuffer()], { type: chunk.type }),
+                  value: new Blob([bytes], { type: chunk.type }),
                   done: end >= input.size,
                 };
               },
@@ -379,7 +388,21 @@ export async function uploadVideo(
           username,
           uploadType: 'tweet-video'
         },
-        onError: (error) => reject(new Error(`Network error during resumable upload: ${error.message}`)),
+        onShouldRetry: (error) => {
+          if (error.causingError instanceof VideoFileReadError) return false;
+          // This callback replaces tus's default retry policy, so keep its
+          // HTTP status and online checks for errors from the request itself.
+          const status = error.originalResponse?.getStatus() ?? 0;
+          return (status < 400 || status >= 500 || status === 409 || status === 423)
+            && navigator.onLine !== false;
+        },
+        onError: (error) => {
+          if (error instanceof tus.DetailedError && error.causingError instanceof VideoFileReadError) {
+            reject(error.causingError);
+          } else {
+            reject(new Error(`Network error during resumable upload: ${error.message}`));
+          }
+        },
         onProgress: (bytesUploaded, bytesTotal) => {
           if (!onProgress) return;
           const rawPct = bytesTotal > 0 ? bytesUploaded / bytesTotal : 0;
