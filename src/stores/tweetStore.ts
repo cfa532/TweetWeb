@@ -792,7 +792,7 @@ export const useTweetStore = defineStore('tweetStore', {
          * The account an entry writes to, for the entries where the backend
          * checks that the caller owns it (mirrors the requireOwner call sites
          * in TweetBackendApp; nil for every other entry). An account named
-         * through a JSON payload (add_tweet, add_comment, set_author_core_data)
+         * through a JSON payload (add_tweet, retweet_comment, add_comment, set_author_core_data)
          * is read out of that payload.
          */
         _ownedAccountKey(entry: string, params: Record<string, any>): string | null {
@@ -828,6 +828,7 @@ export const useTweetStore = defineStore('tweetStore', {
                 case 'upload_file':
                     return params.userid ?? null
                 case 'add_tweet':
+                case 'retweet_comment':
                     return jsonField(params.tweet, 'authorId')
                 case 'add_comment':
                     return jsonField(params.comment, 'authorId')

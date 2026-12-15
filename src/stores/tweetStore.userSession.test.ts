@@ -46,6 +46,7 @@ describe('caller sessions on writes', () => {
         expect(store._ownedAccountKey('toggle_bookmark', { userid: 'author-1' })).toBe('author-1')
         expect(store._ownedAccountKey('toggle_following', { userid: 'author-1' })).toBe('author-1')
         expect(store._ownedAccountKey('add_tweet', { tweet })).toBe('author-1')
+        expect(store._ownedAccountKey('retweet_comment', { tweet })).toBe('author-1')
         expect(store._ownedAccountKey('add_comment', { comment: tweet })).toBe('author-1')
         expect(store._ownedAccountKey('set_author_core_data', { user })).toBe('author-1')
         // Reads carry no session.
