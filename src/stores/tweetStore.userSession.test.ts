@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { storeCredential } from '@/utils/userSession'
+import { loadCredential, storeCredential } from '@/utils/userSession'
 
 // storageCapabilities builds its own probe client through createPooledClient;
 // pointing it at a stub keeps the health reply under the test's control.
@@ -153,6 +153,8 @@ describe('caller sessions on writes', () => {
         await rootAccountAt(store, mid, '10.0.0.5:8002')
         store.addFollowing = vi.fn() as any
         probeClient.Login = vi.fn()
+            // Neither the account id nor the username is known to Leither.
+            .mockRejectedValueOnce(new Error('1102:login info error'))
             .mockRejectedValueOnce(new Error('1102:login info error'))
             .mockResolvedValueOnce({ Sid: 'guest-sid', Uid: 'guest-uid' })
         probeClient.Register = vi.fn().mockResolvedValue('guest-uid')
@@ -232,5 +234,98 @@ describe('caller sessions on writes', () => {
         const legacy = await store.storageCapabilities('10.0.0.4:8002')
         expect(legacy.userSessions).toBe(false)
         expect(legacy.commentDelegation).toBe(false)
+    })
+})
+
+// A root node holding one account, with Leither's own user table beside it.
+function rootWith(account: { password?: string, authUid?: string }, leither: Record<string, { uid: string, password: string }>) {
+    const sessions = new Map<string, string>()
+    return {
+        leither,
+        account,
+        client: {
+            timeout: 0,
+            Register: vi.fn(async (name: string, password: string) => {
+                if (leither[name]) throw new Error(`5022:name exist：${name}`)
+                leither[name] = { uid: `uid-of-${name}`, password }
+                return leither[name].uid
+            }),
+            Login: vi.fn(async (name: string, password: string) => {
+                if (leither[name]?.password !== password) throw new Error('1102:login info error')
+                const sid = `sid-${sessions.size}`
+                sessions.set(sid, leither[name].uid)
+                return { Sid: sid, Uid: leither[name].uid }
+            }),
+            RunMApp: vi.fn(async (_entry: string, params: any) => {
+                const refused = (message: string) => ({ success: false, message })
+                if (params.usersid) {
+                    const uid = sessions.get(params.usersid)
+                    if (account.authUid && account.authUid !== uid) return refused('This session does not own account')
+                    if (!account.authUid && account.password !== params.password) return refused('Wrong password')
+                    account.authUid = uid
+                } else if (account.password !== params.password) return refused('Wrong password')
+                return { success: true, status: 'success', user: { mid: 'alice-id', authUid: account.authUid } }
+            }),
+        },
+    }
+}
+
+async function logIn(root: ReturnType<typeof rootWith>, password: string) {
+    const store = useTweetStore() as any
+    Object.assign(probeClient, root.client)
+    store.lapi.client = { RunMApp: vi.fn(async () => 'alice-id') }
+    store.getUser = vi.fn(async () => ({ mid: 'alice-id', username: 'alice', providerIp: '10.0.0.1:8002' }))
+    store.resolveWritableHostIp = vi.fn(async () => '10.0.0.1:8002')
+    store.storageCapabilities = vi.fn(async () => ({ formats: new Set(), userSessions: true }))
+    store.addFollowing = vi.fn()
+    store.delay = vi.fn(async () => {})
+    return store.login('alice', password).catch(() => null)
+}
+
+describe('linking an account to a Leither user at login', () => {
+    beforeEach(() => {
+        ;(window as any).hprose = {
+            Client: { create: () => ({ timeout: 0, useService: () => ({}) }) },
+        }
+        setActivePinia(createPinia())
+        sessionStorage.clear()
+    })
+
+    it('uses the username when Leither does not know it', async () => {
+        const root = rootWith({ password: 'pw' }, {})
+        await logIn(root, 'pw')
+        expect(root.account.authUid).toBe('uid-of-alice')
+        expect(loadCredential('alice-id')).toEqual({ username: 'alice', password: 'pw' })
+    })
+
+    it('uses the account id when the username is taken, and signs in with it afterwards', async () => {
+        const root = rootWith({ password: 'pw' }, { alice: { uid: 'someone-else', password: 'other' } })
+        await logIn(root, 'pw')
+        expect(root.account.authUid).toBe('uid-of-alice-id')
+        expect(loadCredential('alice-id')).toEqual({ username: 'alice-id', password: 'pw' })
+
+        // The other user's password becoming the same must not change who signs in.
+        root.leither.alice.password = 'pw'
+        root.client.Register.mockClear()
+        sessionStorage.clear()
+        await logIn(root, 'pw')
+        expect(loadCredential('alice-id')).toEqual({ username: 'alice-id', password: 'pw' })
+        expect(root.client.Register).not.toHaveBeenCalled()
+    })
+
+    it('claims no name for a wrong password', async () => {
+        const root = rootWith({ password: 'pw' }, {})
+        await logIn(root, 'mistyped')
+        expect(root.client.Register).not.toHaveBeenCalled()
+        expect(loadCredential('alice-id')).toBeNull()
+    })
+
+    it('claims no name for an account that already has its Leither user', async () => {
+        // The password was changed in Leither; the account still stores the old one.
+        const root = rootWith({ password: 'old', authUid: 'uid-1' }, { alice: { uid: 'uid-1', password: 'new' } })
+        await logIn(root, 'old')
+        expect(root.client.Register).not.toHaveBeenCalled()
+        await logIn(root, 'new')
+        expect(loadCredential('alice-id')).toEqual({ username: 'alice', password: 'new' })
     })
 })

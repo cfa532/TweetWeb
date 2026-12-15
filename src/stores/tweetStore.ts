@@ -8,7 +8,8 @@ import { attachmentReferenceId, normalizeMediaType, publicIpAddressBaseUrl, publ
 import { browserUsableProviderRoutes, resolvedNodeAddress } from '@/utils/browserNetwork';
 import {
     cachedSession, discardSession, isSessionInvalid,
-    leitherLogin, leitherRegister, loadCredential, rememberSession, storeCredential,
+    guestLogin, guestRegister, leitherLogin, leitherRegister, loadCredential, rememberSession, storeCredential,
+    type GuestSession,
 } from '@/utils/userSession';
 import i18n from '@/i18n';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -4112,16 +4113,13 @@ export const useTweetStore = defineStore('tweetStore', {
                     // before either call, even if the account was read from a replica.
                     const loginIp = await this.resolveWritableHostIp(user)
                     const loginClient = createPooledClient(loginIp, this.lapi.connectionPool)
-                    let usersid: string | undefined
+                    let guest: GuestSession | null = null
                     let sessionsSupported = false
                     try {
                         sessionsSupported = (await this.storageCapabilities(loginIp)).userSessions
                         if (sessionsSupported) {
-                            const reply = await leitherLogin(loginClient, username, password)
-                            if (reply) {
-                                rememberSession(userId, loginIp, reply.Sid)
-                                usersid = reply.Sid
-                            }
+                            guest = await guestLogin(loginClient, userId, username, password)
+                            if (guest) rememberSession(userId, loginIp, guest.sid)
                         }
                     } catch (error) {
                         console.warn('[login] Could not check session support on the account root', error)
@@ -4137,22 +4135,23 @@ export const useTweetStore = defineStore('tweetStore', {
                         username: username,
                         password: password,
                     }
-                    if (usersid) loginParams.usersid = usersid
+                    if (guest) loginParams.usersid = guest.sid
                     let ret
                     try {
                         ret = await loginClient.RunMApp("login", loginParams)
-                        if (usersid && isSessionInvalid(ret)) {
+                        if (guest && isSessionInvalid(ret)) {
                             // The node dropped the session between sign-in and login;
                             // one re-signed-in attempt, as with every other write.
                             discardSession(userId, loginIp)
-                            const renewed = await leitherLogin(loginClient, username, password)
-                            if (renewed) {
-                                rememberSession(userId, loginIp, renewed.Sid)
-                                loginParams.usersid = renewed.Sid
+                            guest = await guestLogin(loginClient, userId, username, password)
+                            if (guest) {
+                                rememberSession(userId, loginIp, guest.sid)
+                                loginParams.usersid = guest.sid
                                 ret = await loginClient.RunMApp("login", loginParams)
                             }
                         }
-                        if (sessionsSupported && !usersid && (ret?.success === true || ret?.status === 'success')) {
+                        if (sessionsSupported && !loginParams.usersid && !ret?.user?.authUid
+                            && (ret?.success === true || ret?.status === 'success')) {
                             // An account created before sessions keeps its password in
                             // the account and has no guest in Leither. The password was
                             // just verified, so register that guest on the root and log
@@ -4160,14 +4159,12 @@ export const useTweetStore = defineStore('tweetStore', {
                             // to it (bindAccount). As on Android, a failure leaves this
                             // login as it is, and its writes go out without a session.
                             try {
-                                // Fails when Leither already knows the name; the sign-in
-                                // settles whether the password matches.
-                                await leitherRegister(loginClient, username, password)
-                                const guest = await leitherLogin(loginClient, username, password)
-                                if (guest) {
-                                    const bound = await loginClient.RunMApp("login", { ...loginParams, usersid: guest.Sid })
+                                const newGuest = await guestRegister(loginClient, userId, username, password)
+                                if (newGuest) {
+                                    const bound = await loginClient.RunMApp("login", { ...loginParams, usersid: newGuest.sid })
                                     if (bound?.success === true || bound?.status === 'success') {
-                                        rememberSession(userId, loginIp, guest.Sid)
+                                        guest = newGuest
+                                        rememberSession(userId, loginIp, newGuest.sid)
                                     } else {
                                         console.warn('[login] The root did not bind the legacy account', bound)
                                     }
@@ -4232,7 +4229,7 @@ export const useTweetStore = defineStore('tweetStore', {
                         // Only when this login opened one, as at registration and
                         // on Android: when the root's Leither refuses the guest
                         // (1102), every write would retry that sign-in and fail.
-                        if (cachedSession(userId, loginIp)) storeCredential(userId, username, password)
+                        if (guest) storeCredential(userId, guest.name, password)
                         user.client = createPooledClient(user.providerIp, this.lapi.connectionPool)
                         this._user = user
                         this.addFollowing(userId)

@@ -99,3 +99,39 @@ export async function leitherRegister(client: any, username: string, password: s
         return null
     }
 }
+
+/** An open session, and the Leither name that opened it and will open the next one. */
+export interface GuestSession {
+    sid: string
+    name: string
+}
+
+/**
+ * Sign in as the Leither user behind an account. Leither's names are shared by
+ * everything on the node, so an account whose username was taken there is known
+ * by its account id instead (see guestRegister). The id is tried first: the
+ * username may be someone else's, with the same password.
+ */
+export async function guestLogin(client: any, accountId: string, username: string, password: string): Promise<GuestSession | null> {
+    for (const name of [accountId, username]) {
+        const reply = await leitherLogin(client, name, password)
+        if (reply) return { sid: reply.Sid, name }
+    }
+    return null
+}
+
+/**
+ * Give an account that has no Leither user one, named by its username or, when
+ * that name is taken on this node, by its account id. Call it only after the
+ * node has accepted the password for this account: the name is claimed with
+ * whatever password is passed, and would then refuse the right one.
+ */
+export async function guestRegister(client: any, accountId: string, username: string, password: string): Promise<GuestSession | null> {
+    for (const name of [username, accountId]) {
+        // Fails when the name is taken; the sign-in settles whether it is ours.
+        await leitherRegister(client, name, password)
+        const reply = await leitherLogin(client, name, password)
+        if (reply) return { sid: reply.Sid, name }
+    }
+    return null
+}
