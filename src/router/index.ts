@@ -1,7 +1,7 @@
 import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router';
 import type { RouteLocationNormalized } from 'vue-router';
 import { UserPage, MainPage, TweetDetail, UserLogin as Login, AddPost,
-  IPs, UploadPackage, DownloadPackage, DownloadPage, Followings, Followers, Contact,
+  IPs, DownloadPackage, DownloadPage, Followings, Followers, Contact,
   MediaViewerModal, UserAccount, LeitherSetupNotice
 } from "@/components"
 import { useAlertStore } from '@/stores';
@@ -126,19 +126,6 @@ export const router = createRouter({
         } else
           next()
       }
-    },
-    { 
-      // publish installation package as Mimei
-      path: '/uploadApk',
-      name: "uploadApk",
-      component: UploadPackage,
-      beforeEnter: (to, from, next) => {
-        let user = getStoredLoginUser()
-        if (!user || JSON.parse(user)["username"]!="admin") {
-          next({ name: 'login', query: { redirect: to.fullPath } })
-        } else
-          next()
-      },
     },
     {
       path: '/downloadApk',

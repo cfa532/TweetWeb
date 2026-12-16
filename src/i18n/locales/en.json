@@ -268,12 +268,6 @@
     "previousTrack": "Previous track",
     "nextTrack": "Next track"
   },
-  "package": {
-    "upload": "Upload App package",
-    "mini": "Mini",
-    "uploaded": "App package mimei: {mid}",
-    "maxSize": "Max file size exceeded"
-  },
   "request": {
     "title": "Submit a Request",
     "defaultMessage": "Please help me to delete my account.",

@@ -826,7 +826,6 @@ export const useTweetStore = defineStore('tweetStore', {
                 case 'message_outgoing':
                 case 'message_fetch':
                 case 'share_file':
-                case 'upload_file':
                     return params.userid ?? null
                 case 'add_tweet':
                 case 'retweet_comment':
@@ -5307,62 +5306,6 @@ export const useTweetStore = defineStore('tweetStore', {
             } catch (error) {
                 console.error('[updateTweet] Update failed', { tweetId, authorId, error })
                 throw error
-            }
-        },
-        /**
-         * Upload App upgrade package file.
-         * @param cid IPFS id of the install package
-         * @param mini If true, upload as mini package
-         * @returns MimeiId of the install package
-         */
-        async uploadPackage(cid: string, mini: boolean = false) {
-            const loginUser = this.loginUser
-            if (!loginUser) throw new Error(i18n.global.t('errors.notLoggedIn'))
-            const writableIp = await this.resolveWritableHostIp(loginUser)
-            const client = createPooledClient(writableIp, this.lapi.connectionPool)
-            const originalTimeout = client.timeout
-            try {
-                // Use longer timeout for package upload (10 minutes)
-                client.timeout = 10 * 60 * 1000
-                
-                const params: any = {
-                    aid: this.lapi.appId, ver: "last", cid: cid
-                }
-                if (mini) {
-                    params.mini = "mini"
-                }
-                const mid = await client.RunMApp("upload_package", params)
-                return mid
-            } finally {
-                // Restore original timeout
-                client.timeout = originalTimeout
-            }
-        },
-        /**
-         * Upload a file to mm database, and add referrence to userId.
-         * @param filename 
-         * @returns mid of uploaded file
-         */
-        async uploadFile(cid: string, filename: string) {
-            const loginUser = this.loginUser
-            if (!loginUser) throw new Error(i18n.global.t('errors.notLoggedIn'))
-            const writableIp = await this.resolveWritableHostIp(loginUser)
-            const client = createPooledClient(writableIp, this.lapi.connectionPool)
-            const originalTimeout = client.timeout
-            try {
-                // Use longer timeout for file upload (10 minutes)
-                client.timeout = 10 * 60 * 1000
-                
-                const mid = await this.runWrite(client, writableIp, "upload_file", {
-                    aid: this.lapi.appId,
-                    ver: "last",
-                    cid: cid,
-                    userid: loginUser.mid,
-                })
-                return mid
-            } finally {
-                // Restore original timeout
-                client.timeout = originalTimeout
             }
         },
         async toggleFavorite(tweet: Tweet, isFavorite: boolean): Promise<Tweet> {

@@ -268,12 +268,6 @@
     "previousTrack": "前の曲",
     "nextTrack": "次の曲"
   },
-  "package": {
-    "upload": "アプリパッケージをアップロード",
-    "mini": "ミニ版",
-    "uploaded": "アプリパッケージの mimei：{mid}",
-    "maxSize": "ファイルサイズの上限を超えています"
-  },
   "request": {
     "title": "リクエストを送信",
     "defaultMessage": "アカウントの削除をお願いします。",

@@ -268,12 +268,6 @@
     "previousTrack": "上一首",
     "nextTrack": "下一首"
   },
-  "package": {
-    "upload": "上传应用包",
-    "mini": "精简版",
-    "uploaded": "应用包 mimei：{mid}",
-    "maxSize": "超出文件大小上限"
-  },
   "request": {
     "title": "提交请求",
     "defaultMessage": "请帮助我删除账号。",

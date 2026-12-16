@@ -91,8 +91,7 @@ App.vue
 │   ├── Followings.vue
 │   └── TweetDetail.vue
 ├── DownloadPage.vue
-│   ├── DownloadPackage.vue
-│   └── UploadPackage.vue
+│   └── DownloadPackage.vue
 └── ReqService.vue
 ```
 
