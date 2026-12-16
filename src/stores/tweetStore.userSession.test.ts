@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { loadCredential, storeCredential } from '@/utils/userSession'
+import { cachedSession, loadCredential, storeCredential } from '@/utils/userSession'
 
 // storageCapabilities builds its own probe client through createPooledClient;
 // pointing it at a stub keeps the health reply under the test's control.
@@ -327,5 +327,43 @@ describe('linking an account to a Leither user at login', () => {
         expect(root.client.Register).not.toHaveBeenCalled()
         await logIn(root, 'new')
         expect(loadCredential('alice-id')).toEqual({ username: 'alice', password: 'new' })
+    })
+})
+
+describe('registering an account', () => {
+    beforeEach(() => {
+        ;(window as any).hprose = {
+            Client: { create: () => ({ timeout: 0, useService: () => ({}) }) },
+        }
+        setActivePinia(createPinia())
+        sessionStorage.clear()
+    })
+
+    function registeringStore(leither: Parameters<typeof rootWith>[1]) {
+        const root = rootWith({}, leither)
+        root.client.RunMApp = vi.fn(async () => ({ success: true, user: { mid: 'new-id', hostIds: ['root-host'] } })) as any
+        Object.assign(probeClient, root.client)
+        const store = useTweetStore() as any
+        // The entry client walks to another node on an error; only its address is used.
+        store.lapi.client = { ip: '10.0.0.9:8002', RunMApp: vi.fn(), Register: vi.fn(), Login: vi.fn() }
+        store._autoFollowDefaultUsersAfterRegister = vi.fn()
+        return { store, root }
+    }
+
+    it('creates the account with its session and sends Tweet no password', async () => {
+        const { store, root } = registeringStore({})
+        await store.register('alice', 'secret-pw')
+        const [entry, params] = (root.client.RunMApp as any).mock.calls[0]
+        expect(entry).toBe('register')
+        expect(params.usersid).toMatch(/^sid-/)
+        expect(JSON.stringify(params)).not.toContain('secret-pw')
+        expect(cachedSession('new-id', '10.0.0.9:8002')).toBe(params.usersid)
+        expect(store.lapi.client.Register).not.toHaveBeenCalled()
+    })
+
+    it('creates no account when the name belongs to someone else in Leither', async () => {
+        const { store, root } = registeringStore({ alice: { uid: 'someone-else', password: 'other' } })
+        await expect(store.register('alice', 'secret-pw')).rejects.toThrow()
+        expect(root.client.RunMApp).not.toHaveBeenCalled()
     })
 })

@@ -17,8 +17,8 @@
  * caller is the one that knows what to do with it.
  *
  * Walking on costs nothing when repeating the call is harmless, which every
- * lookup here is. It is not harmless for a call that writes: see
- * `callWithoutFailover`.
+ * lookup here is. It is not harmless for a call that writes, so registration
+ * takes this client's current address and talks to that node alone.
  */
 
 /** Nodes tried per call before the error is handed back to the caller. */
@@ -94,12 +94,11 @@ export function createEntryClient({
         }
     }
 
-    const call = async (method: string, args: any[], attemptLimit = maxAttempts, allowRace = true) => {
-        // Only known read-only lookups may elect the entry route. In particular,
-        // registration must never be duplicated across racing nodes.
+    const call = async (method: string, args: any[]) => {
+        // Only known read-only lookups may elect the entry route.
         const lookup = method === 'Getvar' || (method === 'RunMApp' &&
             ['get_provider_ips', 'get_node_ips', 'get_userid'].includes(args[0]))
-        if (allowRace && lookup && raceIndices.length > 0 && !selection) {
+        if (lookup && raceIndices.length > 0 && !selection) {
             selection = selectRoute(method, args).then(winner => {
                 activeIndex = winner.index
                 return winner
@@ -112,7 +111,7 @@ export function createEntryClient({
         // A write can follow a lookup, but never participates in its race.
         if (selection) await selection
 
-        const attempts = Math.min(candidates.length, Math.max(1, attemptLimit))
+        const attempts = Math.min(candidates.length, Math.max(1, maxAttempts))
         // Walk from where the pointer stood when this call began. Reading the
         // live pointer each time skips nodes, because a failure below moves it
         // and the next offset is then measured from the node already tried.
@@ -158,21 +157,6 @@ export function createEntryClient({
 
             /** Address currently answering; rotates on failover. */
             if (prop === 'ip') return candidates[activeIndex]
-
-            /**
-             * One attempt on the route answering now, with no failover, for a call that
-             * must not run twice. Retrying a write is not a free retry: `register`
-             * creates the account, so a node that runs past the timeout still finishes
-             * it, and the next node then reports the username as taken — for the account
-             * the caller just made. iOS and Android make this call once against a single
-             * node; this keeps the web the same.
-             *
-             * Takes the RPC method first because every app entry goes out as `RunMApp`,
-             * so the entry name is an argument and cannot select this by itself.
-             */
-            if (prop === 'callWithoutFailover') {
-                return (method: string, ...args: any[]) => call(method, args, 1, false)
-            }
 
             return (...args: any[]) => call(prop, args)
         },

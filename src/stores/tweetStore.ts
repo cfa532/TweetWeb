@@ -869,30 +869,22 @@ export const useTweetStore = defineStore('tweetStore', {
          * Every write to the signed-in user's own data passes through here:
          * the session is attached when the device holds the account's
          * credential, and a node that dropped the session ("Session invalid")
-         * gets one re-signed-in attempt before the failure is returned.
+         * gets one re-signed-in attempt. When no session can be opened the user
+         * is told to sign in again.
          */
         async runWrite(client: any, ip: string, entry: string, params: Record<string, any>): Promise<any> {
             const owner = this._ownedAccountKey(entry, params)
-            // Other owned writes are still accepted without a session, but the backend
-            // refuses moderation without one and answers only "Session invalid". Stop
-            // before sending and tell the admin how to get a session, as the apps do.
-            const requiresSession = entry === 'admin_mutate_tweet'
-            const adminSessionRequired = () => new Error(i18n.global.t('errors.adminSessionRequired'))
             if (owner) {
                 const sid = await this._userSession(owner, ip, client)
                 if (sid) params.usersid = sid
-                else if (requiresSession) throw adminSessionRequired()
             }
             let reply = await client.RunMApp(entry, params)
             if (owner && isSessionInvalid(reply)) {
                 discardSession(owner, ip)
                 const renewed = await this._userSession(owner, ip, client)
-                if (renewed) {
-                    params.usersid = renewed
-                    reply = await client.RunMApp(entry, params)
-                } else if (requiresSession) {
-                    throw adminSessionRequired()
-                }
+                if (!renewed) throw new Error(i18n.global.t('errors.sessionRequired'))
+                params.usersid = renewed
+                reply = await client.RunMApp(entry, params)
             }
             return reply
         },
@@ -5750,7 +5742,6 @@ export const useTweetStore = defineStore('tweetStore', {
             const userObj: any = {
                 mid: "",
                 username: username,
-                password: password,
                 name: alias || "",
                 profile: profile || "",
                 cloudDrivePort: cloudDrivePort,
@@ -5765,37 +5756,16 @@ export const useTweetStore = defineStore('tweetStore', {
                 ? await this.getNodeIpByHostId(hostId.trim(), true, false)
                 : null
             if (hostId?.trim() && !registrationIp) throw new Error(i18n.global.t('errors.writableHost'))
-            const registrationClient = registrationIp
-                ? createPooledClient(registrationIp, this.lapi.connectionPool)
-                : this.lapi.client
-            // A backend with userSessions registers the guest with Leither on this
-            // node first; the app account is then created with the session and
-            // stores no password. An older backend takes the password in the user
-            // blob, as before.
+            // One node takes every step: the guest registers with Leither there first,
+            // and the app account is then created with the session and stores no
+            // password. The entry client would move on to another node after a failure.
             const registrationAddress = registrationIp ?? this.lapi.client.ip
-            let usersid: string | undefined
-            let payload = userObj
-            try {
-                if (registrationAddress
-                    && (await this.storageCapabilities(registrationAddress)).userSessions) {
-                    const uid = await leitherRegister(registrationClient, username, password)
-                    if (uid) {
-                        const reply = await leitherLogin(registrationClient, username, password)
-                        if (reply) {
-                            usersid = reply.Sid
-                            payload = { ...userObj }
-                            delete payload.password
-                        } else {
-                            // The Leither user exists but no session could be opened;
-                            // an app account without one would strand it.
-                            throw new Error("Registered with the node, but sign-in failed. Try logging in.")
-                        }
-                    }
-                }
-            } catch (error) {
-                if (error instanceof Error && error.message.startsWith("Registered with the node")) throw error
-                console.warn('[register] Leither registration not attempted; using the old form', error)
-            }
+            const registrationClient = createPooledClient(registrationAddress, this.lapi.connectionPool)
+            // Fails when Leither already knows the name on this node, which also
+            // happens when an earlier attempt got this far; the sign-in settles it.
+            await leitherRegister(registrationClient, username, password)
+            const session = await leitherLogin(registrationClient, username, password)
+            if (!session) throw new Error(i18n.global.t('auth.usernameTaken'))
             const originalTimeout = registrationClient.timeout
             registrationClient.timeout = REGISTER_TIMEOUT_MS
             let ret
@@ -5807,12 +5777,10 @@ export const useTweetStore = defineStore('tweetStore', {
                     aid: this.appId,
                     ver: "last",
                     version: "v2",
-                    user: JSON.stringify(payload)
+                    user: JSON.stringify(userObj),
+                    usersid: session.Sid,
                 }
-                if (usersid) params.usersid = usersid
-                ret = registrationIp
-                    ? await registrationClient.RunMApp("register", params)
-                    : await registrationClient.callWithoutFailover("RunMApp", "register", params)
+                ret = await registrationClient.RunMApp("register", params)
             } finally {
                 registrationClient.timeout = originalTimeout
             }
@@ -5825,10 +5793,8 @@ export const useTweetStore = defineStore('tweetStore', {
             if (registeredMid) {
                 // The new account writes with the session just opened for it, and
                 // the auto-follow below re-uses it.
-                if (usersid && registrationAddress) {
-                    rememberSession(registeredMid, registrationAddress, usersid)
-                    storeCredential(registeredMid, username, password)
-                }
+                rememberSession(registeredMid, registrationAddress, session.Sid)
+                storeCredential(registeredMid, username, password)
                 void this._autoFollowDefaultUsersAfterRegister(
                     registeredMid,
                     registeredBlob,
