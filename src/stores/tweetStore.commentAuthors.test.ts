@@ -16,6 +16,13 @@ function stubTweetProvider(store: any, ...comments: Record<string, unknown>[]) {
     vi.spyOn(store.lapi.connectionPool, 'releaseConnection').mockImplementation(() => {})
 }
 
+/** Every node here can read both storage formats; reads ask before they are sent. */
+function stubCapabilities(store: any) {
+    store.storageCapabilities = vi.fn(async () => ({
+        formats: new Set(['database', 'tweet-file-v1']),
+    })) as any
+}
+
 /** Let the detached author-decoration IIFEs settle. */
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
@@ -30,6 +37,7 @@ describe('comment author decoration', () => {
 
     it('forces fresh discovery when the first author lookup comes back empty', async () => {
         const store = useTweetStore()
+        stubCapabilities(store)
         const authorId = 'commenter-behind-a-stale-route'
         const author = { mid: authorId, username: 'Commenter', timestamp: 0, hostIds: ['host-1'] }
         stubTweetProvider(store, { mid: 'comment-1', authorId, content: 'hi', timestamp: 1 })
@@ -55,6 +63,7 @@ describe('comment author decoration', () => {
 
     it('skips a provider that has no record and takes the one that does', async () => {
         const store = useTweetStore()
+        stubCapabilities(store)
         const userId = 'commenter-missing-from-one-node'
         const emptyIp = '220.0.0.1:8002'
         const holdingIp = '220.184.34.132:8002'
@@ -79,6 +88,7 @@ describe('comment author decoration', () => {
 
     it('stops at the first pass when it resolves the author', async () => {
         const store = useTweetStore()
+        stubCapabilities(store)
         const authorId = 'reachable-commenter'
         const author = { mid: authorId, username: 'Commenter', timestamp: 0, hostIds: ['host-1'] }
         stubTweetProvider(store, { mid: 'comment-1', authorId, content: 'hi', timestamp: 1 })
@@ -101,6 +111,7 @@ describe('comment author decoration', () => {
 
     it('looks an author up once for a page of their comments', async () => {
         const store = useTweetStore()
+        stubCapabilities(store)
         const authorId = 'prolific-commenter'
         const author = { mid: authorId, username: 'Commenter', timestamp: 0, hostIds: ['host-1'] }
         stubTweetProvider(

@@ -13,11 +13,22 @@ vi.mock('@/utils/browserNetwork', () => ({
 import { useTweetStore } from './tweetStore'
 import { nodePool } from '@/utils/nodePool'
 
-/** IP lists passed to the get_tweet races only — the author lookup races too. */
+/** Every node here can read both storage formats; reads ask before they are sent. */
+function stubCapabilities(store: any) {
+  store.storageCapabilities = vi.fn(async () => ({
+    formats: new Set(['database', 'tweet-file-v1']),
+  })) as any
+}
+
+/**
+ * IP lists passed to the get_tweet races only — the author lookup races too.
+ * An empty list asks nobody, so it is left out.
+ */
 function getTweetRaces(store: any, tweetId: string): string[][] {
   return store.raceProviderIps.mock.calls
     .filter((call: any[]) => call[2] === `tweet ${tweetId}`)
     .map((call: any[]) => call[0])
+    .filter((ips: string[]) => ips.length > 0)
 }
 
 describe('tweetStore public provider routing', () => {
@@ -135,7 +146,11 @@ describe('tweetStore public provider routing', () => {
     const store = useTweetStore()
     const tweetId = 'tweet-disclaimed'
     const deadIp = '220.0.0.1:8002'
-    let tweetApiCall: ((ip: string, client: any) => Promise<unknown>) | undefined
+    let tweetApiCall: ((ip: string) => Promise<unknown>) | undefined
+    const answer = vi.fn()
+    stubCapabilities(store)
+    vi.spyOn(store.lapi.connectionPool, 'getConnection').mockResolvedValue({ RunMApp: answer } as any)
+    vi.spyOn(store.lapi.connectionPool, 'releaseConnection').mockImplementation(() => {})
 
     store.getProviderIps = vi.fn(async () => [deadIp]) as any
     store.raceProviderIps = vi.fn(async (ips: string[], apiCall: any, context: string) => {
@@ -149,10 +164,11 @@ describe('tweetStore public provider routing', () => {
     // "I am not a provider for this tweet" must reject rather than win with a
     // null payload, or the first node to disclaim the tweet beats one that has
     // it — and the truthy {result: null} would skip the author fallback too.
-    await expect(tweetApiCall!(deadIp, { RunMApp: vi.fn().mockResolvedValue(null) }))
-      .rejects.toThrow(/no data/)
-    await expect(tweetApiCall!(deadIp, { RunMApp: vi.fn().mockResolvedValue({ mid: tweetId }) }))
-      .resolves.toEqual({ mid: tweetId })
+    answer.mockResolvedValue(null)
+    await expect(tweetApiCall!(deadIp)).rejects.toThrow(/no usable record/)
+    const record = { mid: tweetId, authorId: 'someone' }
+    answer.mockResolvedValue(record)
+    await expect(tweetApiCall!(deadIp)).resolves.toEqual({ result: record, ip: deadIp })
   })
 
   it('rechecks a cached unhealthy provider during an explicit refresh', async () => {
@@ -239,14 +255,14 @@ describe('tweetStore public provider routing', () => {
     finish[2](false)
   })
 
-  it('keeps unverified node routes instead of taking a fetch-failure cooldown', async () => {
+  it('never uses a node address that did not answer the probe', async () => {
     const store = useTweetStore()
-    const nodeIp = '220.184.34.132:8002'
-    store.lapi.client.RunMApp = vi.fn().mockResolvedValue([nodeIp])
+    store.lapi.client.RunMApp = vi.fn().mockResolvedValue(['220.184.34.132:8002'])
     store.isServerHealthyWithTimeout = vi.fn().mockResolvedValue(false)
 
-    await expect(store.getNodeIpByHostId('cold-node')).resolves.toBe(nodeIp)
-    expect(store._resourceFetchFailures.get('cold-node')).toBeUndefined()
+    // Writes go to this address, so a guess is worse than a failure.
+    await expect(store.getNodeIpByHostId('cold-node')).resolves.toBeNull()
+    expect(store._resourceFetchFailures.get('cold-node')?.count).toBe(1)
   })
 
   it('reads through the author node and never touches the tweet mid', async () => {
@@ -258,7 +274,7 @@ describe('tweetStore public provider routing', () => {
 
     store.getProviderIps = vi.fn(async (mid: string) => (mid === authorId ? [authorIp] : [tweetOwnIp])) as any
     store.raceProviderIps = vi.fn(async (ips: string[]) => ({
-      result: { mid: tweetId, authorId, timestamp: 1, content: 'hi' },
+      result: { result: { mid: tweetId, authorId, timestamp: 1, content: 'hi' }, ip: ips[0] },
       ip: ips[0],
     })) as any
 
@@ -281,7 +297,7 @@ describe('tweetStore public provider routing', () => {
     store.getProviderIps = vi.fn(async (mid: string) => (mid === authorId ? [staleAuthorIp] : [tweetOwnIp])) as any
     store.raceProviderIps = vi.fn(async (ips: string[]) =>
       ips[0] === tweetOwnIp
-        ? { result: { mid: tweetId, authorId, timestamp: 1, content: 'hi' }, ip: tweetOwnIp }
+        ? { result: { result: { mid: tweetId, authorId, timestamp: 1, content: 'hi' }, ip: tweetOwnIp }, ip: tweetOwnIp }
         : null,
     ) as any
 
@@ -327,10 +343,10 @@ describe('tweetStore public provider routing', () => {
     const tweetOwnIp = '220.184.34.132:8002'
 
     store.getProviderIps = vi.fn(async () => [tweetOwnIp]) as any
-    store.raceProviderIps = vi.fn(async (ips: string[]) => ({
-      result: { mid: tweetId, authorId: 'someone', timestamp: 1, content: 'hi' },
+    store.raceProviderIps = vi.fn(async (ips: string[]) => ips.length === 0 ? null : {
+      result: { result: { mid: tweetId, authorId: 'someone', timestamp: 1, content: 'hi' }, ip: ips[0] },
       ip: ips[0],
-    })) as any
+    }) as any
 
     const tweet = await store.fetchTweet(tweetId, undefined)
 

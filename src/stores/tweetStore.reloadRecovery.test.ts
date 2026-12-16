@@ -3,6 +3,19 @@ import { createPinia, setActivePinia } from 'pinia'
 import { computed, isReactive } from 'vue'
 import { useTweetStore } from './tweetStore'
 
+/** Every node here can read both storage formats; reads ask before they are sent. */
+function stubCapabilities(store: any) {
+    store.storageCapabilities = vi.fn(async () => ({
+        formats: new Set(['database', 'tweet-file-v1']),
+    })) as any
+}
+
+/** Requests to any node are answered by runMApp. */
+function stubConnections(store: any, runMApp: any) {
+    store.lapi.connectionPool.getConnection = vi.fn().mockResolvedValue({ RunMApp: runMApp })
+    store.lapi.connectionPool.releaseConnection = vi.fn()
+}
+
 describe('tweetStore.resyncUser', () => {
     beforeEach(() => {
         ;(window as any).hprose = {
@@ -37,6 +50,8 @@ describe('tweetStore.resyncUser', () => {
             writableHostIp: null,
         } as unknown as User
         const store = useTweetStore()
+        stubCapabilities(store)
+        stubConnections(store, runMApp)
         store.users.set(user.mid, user)
         const cachedUser = store.users.get(user.mid)!
         store.getUser = vi.fn().mockResolvedValue(cachedUser)
@@ -67,6 +82,8 @@ describe('tweetStore.resyncUser', () => {
             client: { RunMApp: runMApp },
         } as unknown as User
         const store = useTweetStore()
+        stubCapabilities(store)
+        stubConnections(store, runMApp)
         store.users.set(user.mid, user)
         store._user = store.users.get(user.mid)!
         const loginUser = store.loginUser!
@@ -97,6 +114,8 @@ describe('tweetStore.resyncUser', () => {
             client: { RunMApp: runMApp },
         } as unknown as User
         const store = useTweetStore()
+        stubCapabilities(store)
+        stubConnections(store, runMApp)
         store.users.set(user.mid, user)
         store.getUser = vi.fn().mockResolvedValue(user)
 
@@ -105,38 +124,32 @@ describe('tweetStore.resyncUser', () => {
     })
 
     it('uses ordinary get_tweet unless recovery is explicitly forced', async () => {
-        const ordinaryRunMApp = vi.fn().mockResolvedValue({
-            mid: 'tweet-2',
-            authorId: 'user-2',
-            content: 'Ordinary read',
-            timestamp: 2,
-            attachments: [],
-        })
-        const refreshRunMApp = vi.fn().mockResolvedValue([{
-            mid: 'tweet-2',
-            authorId: 'user-2',
-            content: 'Recovered read',
-            timestamp: 2,
-            attachments: [],
-        }])
+        const record = { mid: 'tweet-2', authorId: 'user-2', timestamp: 2, attachments: [] }
+        const runMApp = vi.fn(async (entry: string) => entry === 'refresh_tweet'
+            ? [{ ...record, content: 'Recovered read' }]
+            : { ...record, content: 'Ordinary read' })
         const user = {
             mid: 'user-2',
             username: 'Reader',
             hostIds: ['root', 'read'],
             providerIp: '127.0.0.1:1234',
-            client: { RunMApp: refreshRunMApp },
         } as unknown as User
         const store = useTweetStore()
-        store.getProviderIp = vi.fn().mockResolvedValue('127.0.0.1:1234')
+        stubCapabilities(store)
+        stubConnections(store, runMApp)
+        store.getProviderIps = vi.fn().mockResolvedValue(['127.0.0.1:1234'])
         store.getUser = vi.fn().mockResolvedValue(user)
-        store.lapi.connectionPool.getConnection = vi.fn().mockResolvedValue({ RunMApp: ordinaryRunMApp })
-        store.lapi.connectionPool.releaseConnection = vi.fn()
+        const entries = () => runMApp.mock.calls.map(call => call[0])
 
-        await store.fetchTweet('tweet-2' as MimeiId, 'user-2' as MimeiId, false, true)
-        await store.fetchTweet('tweet-2' as MimeiId, 'user-2' as MimeiId, true, true)
+        const ordinary = await store.fetchTweet('tweet-2' as MimeiId, 'user-2' as MimeiId, false, true)
+        expect(ordinary?.content).toBe('Ordinary read')
+        expect(entries()).toContain('get_tweet')
+        expect(entries()).not.toContain('refresh_tweet')
 
-        expect(ordinaryRunMApp).toHaveBeenCalledWith('get_tweet', expect.any(Object))
-        expect(refreshRunMApp).toHaveBeenCalledWith('refresh_tweet', expect.any(Object))
+        runMApp.mockClear()
+        const recovered = await store.fetchTweet('tweet-2' as MimeiId, 'user-2' as MimeiId, true, true)
+        expect(recovered?.content).toBe('Recovered read')
+        expect(entries()).toContain('refresh_tweet')
     })
 
     it('reads a forced fetch from the node and rewrites the cache when read and root nodes match', async () => {
@@ -147,19 +160,17 @@ describe('tweetStore.resyncUser', () => {
             timestamp: 7,
             attachments: [],
         })
-        const rootRunMApp = vi.fn()
         const user = {
             mid: 'user-7',
             username: 'Reader',
             hostIds: ['root', 'root'],
             providerIp: '127.0.0.1:1234',
-            client: { RunMApp: rootRunMApp },
         } as unknown as User
         const store = useTweetStore()
+        stubCapabilities(store)
         store.getProviderIp = vi.fn().mockResolvedValue('127.0.0.1:1234')
         store.getUser = vi.fn().mockResolvedValue(user)
-        store.lapi.connectionPool.getConnection = vi.fn().mockResolvedValue({ RunMApp: ordinaryRunMApp })
-        store.lapi.connectionPool.releaseConnection = vi.fn()
+        stubConnections(store, ordinaryRunMApp)
         sessionStorage.setItem('tweet-7', JSON.stringify({
             mid: 'tweet-7',
             authorId: 'user-7',
@@ -173,7 +184,7 @@ describe('tweetStore.resyncUser', () => {
 
         // An author already reading from its root node needs no refresh_tweet, but the
         // forced fetch must still bypass the cached copy the reload painted.
-        expect(rootRunMApp).not.toHaveBeenCalled()
+        expect(ordinaryRunMApp).not.toHaveBeenCalledWith('refresh_tweet', expect.any(Object))
         expect(ordinaryRunMApp).toHaveBeenCalledWith('get_tweet', expect.any(Object))
         expect(refreshed?.content).toBe('Fresh read')
         // The cache is rewritten once the author resolves, so the next reload paints fresh.
@@ -208,6 +219,7 @@ describe('tweetStore.loadTweetsByUser route preservation', () => {
 
     it('preserves the login route when an access node reports an empty first page', async () => {
         const store = useTweetStore()
+        stubCapabilities(store)
         const user = {
             mid: 'user-5', username: 'Cached', hostIds: ['root', 'stale-access-node'],
             providerIp: '127.0.0.1:1111', client: {},
@@ -231,6 +243,7 @@ describe('tweetStore.loadTweetsByUser route preservation', () => {
 
     it('accepts an empty first page from the author own root as the end of the timeline', async () => {
         const store = useTweetStore()
+        stubCapabilities(store)
         const rootUser = { mid: 'user-6', username: 'Cached', hostIds: ['root', 'root'] } as unknown as User
         store.users.set(rootUser.mid, rootUser)
         store._getUserForProviderRetryAttempt = vi.fn().mockResolvedValue(rootUser)
