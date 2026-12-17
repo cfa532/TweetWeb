@@ -167,7 +167,7 @@ describe('tweetStore public provider routing', () => {
     answer.mockResolvedValue(null)
     await expect(tweetApiCall!(deadIp)).rejects.toThrow(/no usable record/)
     const record = { mid: tweetId, authorId: 'someone' }
-    answer.mockResolvedValue(record)
+    answer.mockResolvedValue({ success: true, data: record })
     await expect(tweetApiCall!(deadIp)).resolves.toEqual({ result: record, ip: deadIp })
   })
 

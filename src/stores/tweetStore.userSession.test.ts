@@ -49,7 +49,9 @@ describe('caller sessions on writes', () => {
         expect(store._ownedAccountKey('retweet_comment', { tweet })).toBe('author-1')
         expect(store._ownedAccountKey('add_comment', { comment: tweet })).toBe('author-1')
         expect(store._ownedAccountKey('set_author_core_data', { user })).toBe('author-1')
-        // Reads carry no session.
+        // A read of posts acts for the viewer; other reads carry no session.
+        expect(store._ownedAccountKey('get_tweet', { appuserid: 'author-1' })).toBe('author-1')
+        expect(store._ownedAccountKey('get_tweet_feed', { appuserid: 'author-1' })).toBeNull()
         expect(store._ownedAccountKey('get_tweet', {})).toBeNull()
     })
 
@@ -140,6 +142,52 @@ describe('caller sessions on writes', () => {
         expect(client.Login).toHaveBeenCalledTimes(2)
         expect(params.usersid).toBe('sid-new')
         expect(client.RunMApp).toHaveBeenCalledTimes(2)
+    })
+
+    // The login user is rooted at 10.0.0.3 and reads through 10.0.0.4.
+    async function postReader(mid: string) {
+        const store = useTweetStore() as any
+        store.storageCapabilities = vi.fn(async () => ({
+            formats: new Set(['database', 'tweet-file-v1']), userSessions: true, checkedAt: Date.now(),
+        }))
+        storeCredential(mid, 'alice', 'pw')
+        store._user = { mid, hostIds: ['root-host', 'access-host'] }
+        await rootAccountAt(store, mid, '10.0.0.3:8002')
+        probeClient.Login = vi.fn().mockResolvedValue({ Sid: 'sid-' + mid, Uid: 'uid' })
+        probeClient.RunMApp = vi.fn().mockResolvedValue({ success: true, data: [] })
+        const params = { userid: mid, appuserid: mid }
+        return { store, params, read: (owner: any) => store.readPosts('10.0.0.4:8002', owner, null, 'get_tweets_by_user', params) }
+    }
+
+    it('reads the login user\'s own posts from their root with their session', async () => {
+        const { store, params, read } = await postReader('reader-1')
+
+        expect((await read(store.loginUser)).ip).toBe('10.0.0.3:8002')
+        expect(probeClient.RunMApp).toHaveBeenCalledWith('get_tweets_by_user', { ...params, usersid: 'sid-reader-1' })
+        // The caller may send the same params to another server next.
+        expect(params).not.toHaveProperty('usersid')
+    })
+
+    it('reads other users\' posts from the ordinary route without a session', async () => {
+        const { params, read } = await postReader('reader-2')
+
+        expect((await read({ mid: 'someone', hostIds: ['root-host'] })).ip).toBe('10.0.0.4:8002')
+        expect(probeClient.Login).not.toHaveBeenCalled()
+        expect(probeClient.RunMApp).toHaveBeenCalledWith('get_tweets_by_user', params)
+    })
+
+    it('reads own posts from the ordinary route only once the root cannot be reached', async () => {
+        const { store, read } = await postReader('reader-3')
+
+        // One failed call: the root still answers, so it is asked again.
+        probeClient.RunMApp.mockRejectedValueOnce(new Error('timeout'))
+        await expect(read(store.loginUser)).rejects.toThrow('timeout')
+        expect((await read(store.loginUser)).ip).toBe('10.0.0.3:8002')
+
+        probeClient.RunMApp.mockRejectedValueOnce(new Error('timeout'))
+        store.getNodeIp = vi.fn(async () => null)
+        await expect(read(store.loginUser)).rejects.toThrow('timeout')
+        expect((await read(store.loginUser)).ip).toBe('10.0.0.4:8002')
     })
 
     // A legacy account: Leither on its root has no guest for it yet.

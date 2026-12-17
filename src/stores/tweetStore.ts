@@ -794,7 +794,8 @@ export const useTweetStore = defineStore('tweetStore', {
          * checks that the caller owns it (mirrors the requireOwner call sites
          * in TweetBackendApp; nil for every other entry). An account named
          * through a JSON payload (add_tweet, retweet_comment, add_comment, set_author_core_data)
-         * is read out of that payload.
+         * is read out of that payload. A read of posts acts for the viewer, who
+         * is given their own private posts.
          */
         _ownedAccountKey(entry: string, params: Record<string, any>): string | null {
             const jsonField = (raw: unknown, key: string): string | null => {
@@ -814,6 +815,11 @@ export const useTweetStore = defineStore('tweetStore', {
                 case 'toggle_favorite':
                 case 'retweet_added':
                 case 'retweet_removed':
+                case 'get_tweet':
+                case 'get_comments':
+                case 'get_tweets_by_user':
+                case 'get_pinned_tweets':
+                case 'get_user_meta':
                     return params.appuserid ?? null
                 case 'delete_tweet':
                 case 'admin_mutate_tweet':
@@ -865,9 +871,9 @@ export const useTweetStore = defineStore('tweetStore', {
         },
 
         /**
-         * Every write to the signed-in user's own data passes through here:
-         * the session is attached when the device holds the account's
-         * credential, and a node that dropped the session ("Session invalid")
+         * Every write to the signed-in user's own data passes through here, and
+         * every read of posts (see readPosts): the session is attached when the
+         * device holds the account's credential, and a node that dropped the session ("Session invalid")
          * gets one re-signed-in attempt. When no session can be opened the user
          * is told to sign in again.
          */
@@ -937,6 +943,41 @@ export const useTweetStore = defineStore('tweetStore', {
                 ip,
                 client: createPooledClient(ip, this.lapi.connectionPool),
             }
+        },
+
+        /**
+         * Reads a user's posts. The login user's own come from their root with
+         * their session: the backend gives a private post to nobody else, and a
+         * session counts only on the root. Everyone else's, and the user's own
+         * when the root cannot be reached, come from the ordinary route.
+         */
+        async readPosts(
+            ip: string,
+            owner: User | null | undefined,
+            requiredFormat: string | null | undefined,
+            entry: string,
+            params: Record<string, any>
+        ): Promise<{ reply: any, ip: string, isOwnRoot?: boolean }> {
+            // runWrite adds the session; params may go to another server afterwards.
+            const read = async (client: any, ip: string) => this.runWrite(client, ip, entry, { ...params })
+            if (owner?.mid && owner.mid === this.loginUser?.mid) {
+                const rootIp = routeEntry(owner.mid).writable
+                    ?? await this.resolveWritableHostIp(owner).catch(() => undefined)
+                if (rootIp) {
+                    try {
+                        const client = createPooledClient(rootIp, this.lapi.connectionPool)
+                        return { reply: await read(client, rootIp), ip: rootIp, isOwnRoot: true }
+                    } catch (error) {
+                        // Look the address up again for the caller's retry. Drop it only
+                        // when the root cannot be reached: an upload under way needs it
+                        // for its session.
+                        await this.resolveWritableHostIp(owner).catch(() => { routeEntry(owner.mid).writable = undefined })
+                        throw error
+                    }
+                }
+            }
+            const route = await this.storageCompatibleReadRoute(ip, owner, requiredFormat, params)
+            return { reply: await read(route.client, route.ip), ip: route.ip }
         },
 
         /** Validate a fixed mutation/recovery route without redirecting it. */
@@ -1309,15 +1350,9 @@ export const useTweetStore = defineStore('tweetStore', {
                     if (!readIp) {
                         throw new Error(`Tweets by user unavailable: could not resolve a read host for ${user.mid}`)
                     }
-                    const route = await this.storageCompatibleReadRoute(
-                        readIp,
-                        user,
-                        user.storageFormat,
-                        params,
-                    )
-                    applyUserRoute(user, route.ip, this.lapi.connectionPool)
-                    const profileClient = route.client
-                    const response = await profileClient.RunMApp("get_tweets_by_user", params)
+                    const route = await this.readPosts(readIp, user, user.storageFormat, "get_tweets_by_user", params)
+                    if (!route.isOwnRoot) applyUserRoute(user, route.ip, this.lapi.connectionPool)
+                    const response = route.reply
 
                     // Check success status first
                     const success = response?.success
@@ -1862,15 +1897,9 @@ export const useTweetStore = defineStore('tweetStore', {
                     if (!readIp) {
                         throw new Error(`Pinned tweets unavailable: could not resolve a read host for ${user.mid}`)
                     }
-                    const route = await this.storageCompatibleReadRoute(
-                        readIp,
-                        user,
-                        user.storageFormat,
-                        params,
-                    )
-                    applyUserRoute(user, route.ip, this.lapi.connectionPool)
-                    const profileClient = route.client
-                    const raw = await profileClient.RunMApp("get_pinned_tweets", params)
+                    const route = await this.readPosts(readIp, user, user.storageFormat, "get_pinned_tweets", params)
+                    if (!route.isOwnRoot) applyUserRoute(user, route.ip, this.lapi.connectionPool)
+                    const raw = route.reply
 
                     // v2 wraps payloads as { success, data, message }. Unwrap.
                     pinned = (raw && typeof raw === 'object' && 'success' in raw)
@@ -2036,15 +2065,9 @@ export const useTweetStore = defineStore('tweetStore', {
                 if (!readIp) {
                     throw new Error(`User meta unavailable: could not resolve a read host for ${user.mid}`)
                 }
-                const route = await this.storageCompatibleReadRoute(
-                    readIp,
-                    user,
-                    user.storageFormat,
-                    params,
-                )
-                applyUserRoute(user, route.ip, this.lapi.connectionPool)
-                const profileClient = route.client
-                raw = await profileClient.RunMApp("get_user_meta", params)
+                const route = await this.readPosts(readIp, user, user.storageFormat, "get_user_meta", params)
+                if (!route.isOwnRoot) applyUserRoute(user, route.ip, this.lapi.connectionPool)
+                raw = route.reply
             } catch (e) {
                 console.warn(`[loadUserTweetsByType] ${type} RPC failed for ${userId}:`, e)
                 throw e
@@ -2645,10 +2668,11 @@ export const useTweetStore = defineStore('tweetStore', {
                 // the ordinary read below satisfies that on its own. refresh_tweet is
                 // the heavier root-node synchronization, so it stays reserved for the
                 // one case that needs it: an author whose read node is not its root
-                // node. Everyone else falls through and is served by get_tweet, which
+                // node. Everyone else, and the login user, whose own posts are read from
+                // their root, falls through and is served by get_tweet, which
                 // the node syncs from root itself via fromdetailview.
                 const refreshOwner = await this.getUser(authorId)
-                if (refreshOwner?.providerIp && shouldResyncUser(refreshOwner)) {
+                if (refreshOwner?.providerIp && shouldResyncUser(refreshOwner) && authorId !== this.loginUser?.mid) {
                     providerIp = refreshOwner.providerIp
                     const refreshParams = {
                         aid: this.lapi.appId,
@@ -2674,7 +2698,8 @@ export const useTweetStore = defineStore('tweetStore', {
             if (!tweetInDB) {
                 // Step 2: ordinary read, or author-based recovery failed — resolve by tweet ID.
                 // Use get_tweet WITHOUT version:"v3" here, because v3 requires userid and returns null without it.
-                // Pre-v3 get_tweet returns a single object; we normalize it to an array below.
+                // v2 returns a single object, and says so when it does not recognise the session; we normalize
+                // the object to an array below.
 
                 // Opening a detail view is what brings an access node's copy of a
                 // tweet up to date: with fromdetailview set, get_tweet syncs from the
@@ -2690,6 +2715,7 @@ export const useTweetStore = defineStore('tweetStore', {
                 const getTweetParams: Record<string, unknown> = {
                     aid: this.lapi.appId,
                     ver: "last",
+                    version: "v2",
                     tweetid: tweetId,
                     appuserid: this.loginUser?.mid ? this.loginUser?.mid : GUEST_ID,
                     fromdetailview: rpcBool(fromDetailView),
@@ -2710,13 +2736,8 @@ export const useTweetStore = defineStore('tweetStore', {
                     // Waiting for every check first lets an unreachable standby
                     // hold up a healthy provider on a cold detail-page load.
                     const winner = await this.raceProviderIps(ips, async (ip) => {
-                        const route = await this.storageCompatibleReadRoute(
-                            ip,
-                            storageOwner,
-                            requiredFormat,
-                            getTweetParams,
-                        )
-                        const result = await route.client.RunMApp("get_tweet", getTweetParams)
+                        const route = await this.readPosts(ip, storageOwner, requiredFormat, "get_tweet", getTweetParams)
+                        const result = route.reply?.success === true ? route.reply.data : null
                         // A node without this tweet must not win over one that has it.
                         const record = Array.isArray(result) ? result[0] : result
                         if (!record || record.mid !== tweetId || !record.authorId) {
@@ -3818,14 +3839,15 @@ export const useTweetStore = defineStore('tweetStore', {
                 pn: 0,
                 ps: 20
             }
-            const route = await this.storageCompatibleReadRoute(
+            const route = await this.readPosts(
                 tweet.provider,
                 tweet.interactionHostAuthor ?? tweet.author,
                 tweet.storageFormat,
+                "get_comments",
                 params,
             )
             // Compatibility routing belongs to this comments read, not the parent.
-            const raw = await route.client.RunMApp("get_comments", params) as any
+            const raw = route.reply
 
             // Unwrap v2 envelope {success, data} or accept bare array (older server).
             let comments: any[]
@@ -3950,22 +3972,24 @@ export const useTweetStore = defineStore('tweetStore', {
             const params = {
                 aid: this.lapi.appId,
                 ver: "last",
+                version: "v2",
                 tweetid: tweet.mid,
                 appuserid: this.loginUser?.mid ?? GUEST_ID,
                 pn: pageNumber,
                 ps: pageSize,
             }
-            const route = await this.storageCompatibleReadRoute(
+            const route = await this.readPosts(
                 tweet.provider,
                 tweet.interactionHostAuthor ?? tweet.author,
                 tweet.storageFormat,
+                "get_comments",
                 params,
             )
             // Keep pagination on its selected node without rewriting the parent route.
             const tweetProvider = route.ip
 
             // A failed request is not an exhausted page. Let the caller retain its cursor.
-            const rawComments = await route.client.RunMApp("get_comments", params) as any[]
+            const rawComments = route.reply?.success === true ? route.reply.data : null
             if (!Array.isArray(rawComments)) throw new Error('Invalid comments response')
 
             const existingMids = new Set((tweet.comments ?? []).map(c => c.mid))

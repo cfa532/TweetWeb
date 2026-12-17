@@ -889,7 +889,9 @@ function handleDragEnd() {
                 <input type='checkbox' v-model='downloadable' id='downloadable-checkbox'>
                 <span>{{ $t('editor.downloadable') }}</span>
               </label>
-              <label class='toolbar-option' for='private-checkbox'>
+              <!-- Only a post can be private. A comment is kept by its parent's author, where its
+                   writer's session does not count, so a private one would be hidden from everyone. -->
+              <label v-if='isEditing || !tweetId' class='toolbar-option' for='private-checkbox'>
                 <input type='checkbox' v-model='isPrivate' id='private-checkbox'>
                 <span>{{ $t('editor.private') }}</span>
               </label>

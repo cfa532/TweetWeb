@@ -127,7 +127,7 @@ describe('tweetStore.resyncUser', () => {
         const record = { mid: 'tweet-2', authorId: 'user-2', timestamp: 2, attachments: [] }
         const runMApp = vi.fn(async (entry: string) => entry === 'refresh_tweet'
             ? [{ ...record, content: 'Recovered read' }]
-            : { ...record, content: 'Ordinary read' })
+            : { success: true, data: { ...record, content: 'Ordinary read' } })
         const user = {
             mid: 'user-2',
             username: 'Reader',
@@ -154,11 +154,14 @@ describe('tweetStore.resyncUser', () => {
 
     it('reads a forced fetch from the node and rewrites the cache when read and root nodes match', async () => {
         const ordinaryRunMApp = vi.fn().mockResolvedValue({
-            mid: 'tweet-7',
-            authorId: 'user-7',
-            content: 'Fresh read',
-            timestamp: 7,
-            attachments: [],
+            success: true,
+            data: {
+                mid: 'tweet-7',
+                authorId: 'user-7',
+                content: 'Fresh read',
+                timestamp: 7,
+                attachments: [],
+            },
         })
         const user = {
             mid: 'user-7',
@@ -217,7 +220,7 @@ describe('tweetStore.loadTweetsByUser route preservation', () => {
         return calls
     }
 
-    it('preserves the login route when an access node reports an empty first page', async () => {
+    it('preserves the login route when the root reports an empty first page', async () => {
         const store = useTweetStore()
         stubCapabilities(store)
         const user = {
@@ -228,12 +231,14 @@ describe('tweetStore.loadTweetsByUser route preservation', () => {
         store._user = store.users.get(user.mid)!
         const loginUser = store.loginUser!
         store._getUserForProviderRetryAttempt = vi.fn().mockResolvedValue(loginUser)
+        // The login user's own posts come from their root, not from the access node.
+        store.getNodeIp = vi.fn().mockResolvedValue('127.0.0.1:3333')
         const calls = stubProfileRoutes(store, {
-            '127.0.0.1:1111': { success: true, tweets: [], originalTweets: [] },
+            '127.0.0.1:3333': { success: true, tweets: [], originalTweets: [] },
         })
 
         await expect(store.loadTweetsByUser('user-5', 0, 5)).resolves.toBe(0)
-        expect(calls).toEqual(['127.0.0.1:1111'])
+        expect(calls).toEqual(['127.0.0.1:3333'])
         expect(store._getUserForProviderRetryAttempt).toHaveBeenCalledTimes(1)
         expect(store.loginUser).toBe(loginUser)
         expect(loginUser.hostIds).toEqual(['root', 'stale-access-node'])
