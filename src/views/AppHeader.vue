@@ -245,7 +245,6 @@ const uploadTweet = async () => {
 const logout = () => {
     closeAccountMenu()
     tweetStore.logout()
-    sessionStorage.setItem('isBot', 'No')
     location.reload()
 }
 

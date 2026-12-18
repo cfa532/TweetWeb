@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { PropType } from 'vue';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import { imagePreviewUrl, isImageType, isVideoType, normalizeMediaType } from '@/lib';
 
 // Editor tile for an attachment that is already stored (an edited tweet's
@@ -35,8 +35,7 @@ function releaseHls() {
 
 // The feed's VideoJS resolves which HLS playlist a stream has and records it
 // on the attachment; without that record, try the same two names it probes.
-function loadHlsFrame(video: HTMLVideoElement, names: string[]) {
-    releaseHls()
+function loadHlsFrame(Hls: typeof import('hls.js').default, video: HTMLVideoElement, names: string[]) {
     const url = `${props.media.mid}/${names[0]}`
     if (!Hls.isSupported()) {
         video.src = url
@@ -50,21 +49,29 @@ function loadHlsFrame(video: HTMLVideoElement, names: string[]) {
         if (!data.fatal) return
         releaseHls()
         if (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR && names.length > 1) {
-            loadHlsFrame(video, names.slice(1))
+            loadHlsFrame(Hls, video, names.slice(1))
         }
     })
     instance.loadSource(url)
     instance.attachMedia(video)
 }
 
-watch([videoElement, () => props.media.mid], ([video]) => {
-    releaseHls()
+watch([videoElement, () => props.media.mid], async ([video], _, onCleanup) => {
     if (!video || mediaType.value !== 'hls_video') return
-    const resolved = props.media.playlist
-    loadHlsFrame(video, resolved ? [resolved] : ['master.m3u8', 'playlist.m3u8'])
+    let cancelled = false
+    onCleanup(() => {
+        cancelled = true
+        releaseHls()
+    })
+    try {
+        const { default: Hls } = await import('hls.js')
+        if (cancelled) return
+        const resolved = props.media.playlist
+        loadHlsFrame(Hls, video, resolved ? [resolved] : ['master.m3u8', 'playlist.m3u8'])
+    } catch (error) {
+        console.error('Cannot load HLS preview', error)
+    }
 })
-
-onUnmounted(releaseHls)
 
 function onDragStart(e: DragEvent) {
     emit("dragStart")

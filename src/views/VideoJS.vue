@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed, watch, nextTick, inject } from 'vue';
 import type { PropType } from 'vue'
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import { useRouter } from 'vue-router';
 import { useTweetStore } from '@/stores';
 import { imagePreviewUrl } from '@/lib';
@@ -1029,11 +1029,7 @@ function setupHLS() {
         console.log(`Native HLS: Cached ${cachedFilename} failed, falling back to hls.js`);
         videoElement.src = '';
         videoElement.load();
-        if (Hls.isSupported()) {
-          setupHLSWithJS(videoElement, setupToken);
-        } else {
-          console.error('Native HLS failed and hls.js is not supported, cannot play HLS video');
-        }
+        void setupHLSWithJS(videoElement, setupToken);
       }, { once: true });
     } else {
       void (async () => {
@@ -1069,23 +1065,13 @@ function setupHLS() {
             clearCachedPlaylistFilename(fallbackFilename);
             videoElement.src = '';
             videoElement.load();
-            if (Hls.isSupported()) {
-              setupHLSWithJS(videoElement, setupToken);
-            } else {
-              console.error('Native HLS failed and hls.js is not supported, cannot play HLS video');
-            }
+            void setupHLSWithJS(videoElement, setupToken);
           }, { once: true });
         }, { once: true });
       })();
     }
-  } else if (Hls.isSupported()) {
-    // Use hls.js for all non-Safari browsers or when native HLS is not available
-    setupHLSWithJS(videoElement, setupToken);
   } else {
-    console.error('HLS is not supported in this browser');
-    showVideoError.value = true;
-    isBuffering.value = false;
-    coordinatorAutoplayPending.value = false;
+    void setupHLSWithJS(videoElement, setupToken);
   }
 }
 
@@ -1149,8 +1135,23 @@ async function selectHLSPlaylistSimultaneously(candidates: HLSPlaylistCandidate[
   }
 }
 
-// Setup HLS using hls.js library
-function setupHLSWithJS(videoElement: HTMLVideoElement, setupToken: number) {
+// Text, MP4 and native Safari playback never need the JS streaming library.
+async function setupHLSWithJS(videoElement: HTMLVideoElement, setupToken: number) {
+    let Hls: typeof import('hls.js').default;
+    try {
+      Hls = (await import('hls.js')).default;
+      if (!Hls.isSupported()) throw new Error('HLS is not supported in this browser');
+    } catch (error) {
+      if (setupToken !== hlsSetupToken || !shouldLoadFeedMedia()) return;
+      console.error('Cannot start HLS playback', error);
+      isHLSInitialized = false;
+      showVideoError.value = true;
+      isBuffering.value = false;
+      coordinatorAutoplayPending.value = false;
+      return;
+    }
+    if (setupToken !== hlsSetupToken || !shouldLoadFeedMedia()) return;
+
     // Configure HLS.js based on context (list vs detail) with hardware acceleration
     const hlsConfig = isInTweetList.value ? {
       enableWorker: true,
@@ -1427,7 +1428,7 @@ function setupHLSWithJS(videoElement: HTMLVideoElement, setupToken: number) {
           }
         } else {
           console.log(`HLS fatal error on ${sourceName}, attempting retry...`);
-          handleHLSFatalError(data, sourceName, url, videoElement);
+          handleHLSFatalError(Hls, sourceName, url, videoElement);
         }
       });
     };
@@ -2317,7 +2318,7 @@ async function handleNativeHLSError(videoElement: HTMLVideoElement, fallbackUrl:
 }
 
 // Handle HLS.js fatal errors with retry
-async function handleHLSFatalError(data: any, sourceName: string, currentUrl: string, videoElement: HTMLVideoElement) {
+async function handleHLSFatalError(Hls: typeof import('hls.js').default, sourceName: string, currentUrl: string, videoElement: HTMLVideoElement) {
   if (videoErrorRetryCount < MAX_VIDEO_ERROR_RETRIES && hls) {
     videoErrorRetryCount++;
     console.log(`HLS.js fatal error retry attempt ${videoErrorRetryCount}/${MAX_VIDEO_ERROR_RETRIES} for ${sourceName}`);

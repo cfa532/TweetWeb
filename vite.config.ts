@@ -30,6 +30,7 @@ function buildId(): string {
 
 // https://vitejs.dev/config/
 export default defineConfig({
+  base: './',
   define: {
     __BUILD_ID__: JSON.stringify(buildId())
   },
@@ -40,7 +41,8 @@ export default defineConfig({
       }
     }
   }),
-    viteSingleFile({inlinePattern: ["*.css"]}),
+    // Inline CSS, but let Vite split optional JS beside Leither's entry module.
+    viteSingleFile({ inlinePattern: ['*.css'], useRecommendedBuildConfig: false }),
     {
       name: 'leither-entry-path',
       enforce: 'post',
@@ -58,10 +60,14 @@ export default defineConfig({
   ],
   build: {
     assetsDir: '.',   // create ONE layer directory structure
-    cssCodeSplit: true,
+    assetsInlineLimit: () => true,
+    cssCodeSplit: false,
     rollupOptions: {
       output: {
-        entryFileNames: "index_entry.js"
+        entryFileNames: "index_entry.js",
+        // Leither versions the containing directory. Publish stable object names.
+        // Leither reserves the short name "main" for the backend's main.go.
+        chunkFileNames: chunk => chunk.name === 'main' ? 'webapp.js' : '[name].js'
       }
     }
   },

@@ -16,6 +16,16 @@ import { faHeart as farHeart, faBookmark as farBookmark, faComment as farComment
 // Import the FontAwesomeIcon component
 import { FontAwesomeIcon } from '@fortawesome/vue-fontawesome';
 
+// Start analytics only after confirmation, before the router's first page view.
+window.dataLayer = window.dataLayer || []
+window.gtag = function () { window.dataLayer.push(arguments) }
+window.gtag('js', new Date())
+window.gtag('config', 'G-2MSRSGBLC6')
+const analyticsScript = document.createElement('script')
+analyticsScript.async = true
+analyticsScript.src = 'https://www.googletagmanager.com/gtag/js?id=G-2MSRSGBLC6'
+document.head.appendChild(analyticsScript)
+
 // Add icons to the library
 library.add(faPlay, faPause, faCopy, faPen, faTrashCan, fasHeart, fasBookmark, faRetweet, faShareFromSquare, fasComment, faCircleXmark, faPaperclip, faLink, faSliders, faCircleCheck, faTriangleExclamation, faCircleInfo, faXmark);
 // Regular icons (outline variants) - cast needed due to fontawesome-common-types version mismatch
