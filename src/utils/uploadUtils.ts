@@ -1,3 +1,4 @@
+import { UploadDeadline, UploadTimeoutError } from './uploadDeadline'
 import { useAlertStore } from '@/stores/alert.store';
 import * as tus from 'tus-js-client';
 
@@ -290,8 +291,11 @@ const VIDEO_REQUEST_TIMEOUT_MS = 30_000;
 
 // Keep the timeout active through JSON decoding as well as response headers.
 async function fetchVideoJson(url: string, init: RequestInit = {}, timeoutMs = VIDEO_REQUEST_TIMEOUT_MS) {
+  const abort = () => controller.abort();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  init.signal?.throwIfAborted();
+  init.signal?.addEventListener('abort', abort);
+  const timer = setTimeout(abort, timeoutMs);
   try {
     const response = await fetch(url, { ...init, signal: controller.signal });
     const data = await response.json();
@@ -301,6 +305,7 @@ async function fetchVideoJson(url: string, init: RequestInit = {}, timeoutMs = V
     throw error;
   } finally {
     clearTimeout(timer);
+    init.signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -312,8 +317,11 @@ export async function uploadVideo(
   onProgress?: (progress: number) => void,
   noResample: boolean = false,
   progressive: boolean = false,
-  username: string = ''
+  username: string = '',
+  stage?: UploadDeadline
 ): Promise<VideoUploadResponse> {
+  stage?.remaining();
+  const signal = stage?.signal;
   if (file.size === 0) {
     throw new Error(`File ${file.name} is empty and cannot be uploaded.`);
   }
@@ -353,6 +361,7 @@ export async function uploadVideo(
     console.log(`[CLIENT-UPLOAD-TIMING] Sending resumable upload with progress tracking...`);
     console.log(`[CLIENT-VIDEO-UPLOAD] Sending upload request at ${new Date().toISOString()}`);
 
+    let abortUpload: () => void;
     const completedUpload = await new Promise<{ url: string; upload: tus.Upload }>((resolve, reject) => {
       const upload = new tus.Upload(file, {
         endpoint: tusUploadUrl,
@@ -389,7 +398,7 @@ export async function uploadVideo(
           uploadType: 'tweet-video'
         },
         onShouldRetry: (error) => {
-          if (error.causingError instanceof VideoFileReadError) return false;
+          if (signal?.aborted || error.causingError instanceof VideoFileReadError) return false;
           // This callback replaces tus's default retry policy, so keep its
           // HTTP status and online checks for errors from the request itself.
           const status = error.originalResponse?.getStatus() ?? 0;
@@ -404,7 +413,7 @@ export async function uploadVideo(
           }
         },
         onProgress: (bytesUploaded, bytesTotal) => {
-          if (!onProgress) return;
+          if (signal?.aborted || !onProgress) return;
           const rawPct = bytesTotal > 0 ? bytesUploaded / bytesTotal : 0;
           const progress = rawPct > 0 ? Math.max(1, Math.round(rawPct * 40)) : 0;
           console.log(`[UPLOAD-PROGRESS] ${progress}% (${formatFileSizeMB(bytesUploaded)} / ${formatFileSizeMB(bytesTotal)})`);
@@ -419,16 +428,23 @@ export async function uploadVideo(
         }
       });
 
+      abortUpload = () => {
+        void upload.abort().catch(error => console.warn('Could not stop video upload', error));
+        reject(signal?.reason);
+      };
+      signal?.addEventListener('abort', abortUpload);
       upload.findPreviousUploads()
         .then((previousUploads) => {
+          if (signal?.aborted) return;
           if (previousUploads.length > 0) upload.resumeFromPreviousUpload(previousUploads[0]);
           upload.start();
         })
         .catch((error) => {
+          if (signal?.aborted) return;
           console.warn('[CLIENT-VIDEO-UPLOAD] Could not inspect previous uploads; starting a new upload:', error);
           upload.start();
         });
-    });
+    }).finally(() => signal?.removeEventListener('abort', abortUpload));
     const completedUploadUrl = completedUpload.url;
 
     // This handoff is idempotent on the server, so a lost response can be
@@ -437,8 +453,10 @@ export async function uploadVideo(
     let handoffError: unknown;
     for (const delay of [0, 1000, 3000, 5000]) {
       if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      stage?.remaining();
       try {
         const { response, data: result } = await fetchVideoJson(videoUploadUrl, {
+          signal,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ uploadUrl: completedUploadUrl, noResample, progressive })
@@ -448,6 +466,7 @@ export async function uploadVideo(
         handoffError = undefined;
         break;
       } catch (error) {
+        stage?.remaining();
         handoffError = error;
       }
     }
@@ -468,6 +487,7 @@ export async function uploadVideo(
       }
     }
 
+    stage?.remaining();
     const uploadCompleteTime = Date.now();
     const uploadDuration = uploadCompleteTime - uploadStartTime;
     console.log(`[CLIENT-UPLOAD-TIMING] Upload completed at ${new Date().toISOString()} (${uploadDuration}ms total)`);
@@ -487,7 +507,11 @@ export async function uploadVideo(
     
     // Step 2: Poll for completion. Status failures back off independently so
     // a temporary connection loss never restarts the completed file upload.
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    let abortPoll: () => void;
     return new Promise<VideoUploadResponse>((resolve, reject) => {
+      abortPoll = () => reject(signal?.reason);
+      signal?.addEventListener('abort', abortPoll);
       let pollCount = 0;
       let consecutiveErrors = 0;
       // The server starts its one-hour budget before acknowledging the handoff.
@@ -500,12 +524,14 @@ export async function uploadVideo(
         }
 
         try {
+          stage?.remaining();
           pollCount += 1;
           const { response: statusResponse, data: statusResult } = await fetchVideoJson(
             `${statusUrl}/${jobId}`,
-            {},
+            { signal },
             Math.min(VIDEO_REQUEST_TIMEOUT_MS, deadline - Date.now())
           );
+          stage?.remaining();
           if (!statusResponse.ok) {
             if (statusResponse.status === 404) {
               throw new Error('Video processing job was not found');
@@ -541,6 +567,7 @@ export async function uploadVideo(
           // Upload is the first 40%; reserve 100% for a completed result with a CID.
           onProgress?.(Math.floor(40 + statusResult.progress * 0.59));
         } catch (error) {
+          if (signal?.aborted || error instanceof UploadTimeoutError) return reject(error);
           console.error(`[CLIENT-VIDEO-UPLOAD] polling error jobId=${jobId}:`, error);
           if (error instanceof Error && error.message === 'Video processing job was not found') {
             reject(error);
@@ -552,10 +579,13 @@ export async function uploadVideo(
         const nextDelay = consecutiveErrors > 0
           ? Math.min(2000 * Math.pow(2, consecutiveErrors), 30000)
           : 5000;
-        setTimeout(poll, Math.min(nextDelay, Math.max(0, deadline - Date.now())));
+        pollTimer = setTimeout(poll, Math.min(nextDelay, Math.max(0, deadline - Date.now())));
       };
 
       void poll();
+    }).finally(() => {
+      clearTimeout(pollTimer);
+      signal?.removeEventListener('abort', abortPoll);
     });
   } catch (error: any) {
     // Log connection errors for debugging

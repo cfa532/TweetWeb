@@ -389,12 +389,16 @@ describe('registering an account', () => {
 
     function registeringStore(leither: Parameters<typeof rootWith>[1]) {
         const root = rootWith({}, leither)
-        root.client.RunMApp = vi.fn(async () => ({ success: true, user: { mid: 'new-id', hostIds: ['root-host'] } })) as any
+        root.client.RunMApp = vi.fn(async (entry: string) => {
+            if (entry === 'register') return { success: true, user: { mid: 'new-id', hostIds: ['root-host'] } }
+            if (entry === 'get_userid') return 'admin-id'
+            if (entry === 'toggle_following') return { success: true, data: { isFollowing: true } }
+            throw new Error('Unexpected registration call ' + entry)
+        }) as any
         Object.assign(probeClient, root.client)
         const store = useTweetStore() as any
         // The entry client walks to another node on an error; only its address is used.
         store.lapi.client = { ip: '10.0.0.9:8002', RunMApp: vi.fn(), Register: vi.fn(), Login: vi.fn() }
-        store._autoFollowDefaultUsersAfterRegister = vi.fn()
         return { store, root }
     }
 
@@ -407,6 +411,28 @@ describe('registering an account', () => {
         expect(JSON.stringify(params)).not.toContain('secret-pw')
         expect(cachedSession('new-id', '10.0.0.9:8002')).toBe(params.usersid)
         expect(store.lapi.client.Register).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['', ['admin-id']],
+        ['extra,admin-id,extra,new-id', ['admin-id', 'extra']],
+    ] as const)('follows the app admin once with configured defaults "%s"', async (defaults, expected) => {
+        vi.stubEnv('VITE_DEFAULT_FOLLOWINGS', defaults)
+        try {
+            const { store, root } = registeringStore({})
+            await store.register('alice', 'secret-pw')
+            const calls = root.client.RunMApp.mock.calls
+            expect(calls[1]).toEqual(['get_userid', expect.objectContaining({ username: 'admin' })])
+            expect(calls.slice(2)).toEqual(expected.map(id => [
+                'toggle_following', expect.objectContaining({
+                    followingid: id, isfollowing: 'true', userid: 'new-id',
+                    userid_hostid: 'root-host', usersid: calls[0][1].usersid,
+                }),
+            ]))
+            expect(store.lapi.client.RunMApp).not.toHaveBeenCalled()
+        } finally {
+            vi.unstubAllEnvs()
+        }
     })
 
     it('creates no account when the name belongs to someone else in Leither', async () => {

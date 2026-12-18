@@ -5,6 +5,7 @@
  * but automatically manages connections from the pool.
  */
 
+import type { UploadDeadline } from './uploadDeadline'
 import type ConnectionPoolManager from './connectionPool';
 
 /** Keeps transport timeout details in the console and the UI message localized. */
@@ -25,7 +26,7 @@ export type ConnectionPoolInterface = Pick<ConnectionPoolManager, 'getConnection
  * @param connectionPool The connection pool manager
  * @returns A proxy object that mimics an hprose client
  */
-export function createPooledClient(ip: string, connectionPool: ConnectionPoolInterface): any {
+export function createPooledClient(ip: string, connectionPool: ConnectionPoolInterface, deadline?: UploadDeadline): any {
   // Store custom timeout if set (default 15s — matches follow / get_user expectations on slow links)
   let customTimeout = 15000;
   
@@ -65,10 +66,12 @@ export function createPooledClient(ip: string, connectionPool: ConnectionPoolInt
         return (async () => {
           let client;
           try {
+            deadline?.remaining();
             client = await connectionPool.getConnection(ip);
 
             // CRITICAL: Apply custom timeout to the real client before calling method
-            (client as any).timeout = customTimeout;
+            const timeout = deadline ? Math.min(customTimeout, deadline.remaining()) : customTimeout;
+            (client as any).timeout = timeout;
 
             // Get the method from the actual client
             const method = (client as any)[prop];
@@ -83,7 +86,7 @@ export function createPooledClient(ip: string, connectionPool: ConnectionPoolInt
                 // Preserve the timeout flag consumed by the editor and alerts,
                 // but only after Hprose has settled the underlying call.
                 if (error instanceof (window as any).TimeoutError) {
-                  throw new PoolTimeoutError(String(prop), ip, customTimeout);
+                  throw new PoolTimeoutError(String(prop), ip, timeout);
                 }
                 throw error;
               }

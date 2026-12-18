@@ -5,6 +5,7 @@ import { Loading, Preview, CidPreview } from '@/views'
 import { useTweetStore, useAlertStore } from '@/stores'
 import { useRoute, useRouter } from 'vue-router';
 import { CidModal } from '@/views'
+import { attachmentTimeoutMs, postDeadline, UploadDeadline, UploadTimeoutError } from '@/utils/uploadDeadline'
 import { uploadVideo, VideoFileReadError, getVideoAspectRatio, getImageAspectRatio, getMediaType, isHeicFile, convertHeicToJpeg } from '@/utils/uploadUtils'
 import { attachmentReferenceId, MEDIA_TYPES, isVideoType, isImageType } from '@/lib'
 import { requireLoginForWritableAction } from '@/lib/authNavigation'
@@ -166,14 +167,17 @@ function isRetryableError(error: any): boolean {
 async function retryUpload<T>(
   uploadFn: () => Promise<T>,
   fileName: string,
+  deadline?: UploadDeadline,
   config = UPLOAD_RETRY_CONFIG
 ): Promise<T> {
   let lastError: any;
 
   for (let attempt = 0; attempt <= config.maxRetries; attempt++) {
     try {
+      deadline?.remaining();
       return await uploadFn();
     } catch (error) {
+      deadline?.remaining();
       lastError = error;
       console.error(`[UPLOAD-RETRY] Attempt ${attempt + 1}/${config.maxRetries + 1} failed for ${fileName}:`, error);
 
@@ -245,6 +249,7 @@ onUnmounted(() => {
 async function uploadAttachedFiles(
   files: File[],
   uploadAuthor: User,
+  postEnd?: number,
 ): Promise<PromiseSettledResult<MimeiFileType>[]> {
   const results: PromiseSettledResult<MimeiFileType>[] = [];
 
@@ -261,104 +266,14 @@ async function uploadAttachedFiles(
         continue;
       }
 
-      // Assign initial progress value
-      uploadProgress.set(file, 0);
-
-      const fileType = getMediaType(file.type, file.name);
-      let processedFile = file;
-      let cid: string = '';
-
-      if (isImageType(fileType)) {
-        cid = await retryUpload(() => uploadFileFromFile(file, uploadAuthor), file.name);
-
-      } else if (isVideoType(fileType)) {
-        uploadProgress.set(file, 5); // Show initial progress
-        let backendVideoType: string = MEDIA_TYPES.VIDEO;
-        let backendVideoSize: number | undefined;
-        let backendVideoAspectRatio: number | undefined;
-
-        if (uploadAuthor.cloudDrivePort) {
-          try {
-            const cloudDrivePort = String(uploadAuthor.cloudDrivePort);
-            const rawWritableHost = uploadAuthor.writableHostIp || await tweetStore.resolveWritableHostIp(uploadAuthor);
-            // Replace only the service port, preserving bracketed IPv6 hosts.
-            const uploadUrl = new URL(`http://${rawWritableHost}`);
-            uploadUrl.port = cloudDrivePort;
-            const baseUrl = uploadUrl.origin;
-
-            console.log(`[CLIENT-VIDEO-UPLOAD] editorRoute file="${file.name}" size=${(file.size / (1024 * 1024)).toFixed(2)}MB baseUrl=${baseUrl} cloudDrivePort=${cloudDrivePort} noResample=${noResample.value} progressive=${progressiveVideo.value}`);
-
-            const serviceAvailable = await checkServiceAvailability(baseUrl);
-            if (!serviceAvailable) {
-              throw new Error(`Backend service at ${baseUrl} is not available (health check failed)`);
-            }
-
-            console.log(`[CLIENT-VIDEO-UPLOAD] backend service available at ${baseUrl}; starting resumable video upload`);
-
-            const videoResult = await retryUpload(
-              () => uploadVideo(
-                file,
-                baseUrl,
-                cloudDrivePort,
-                (progress) => { uploadProgress.set(file, progress); },
-                noResample.value,
-                progressiveVideo.value,
-                uploadAuthor.username
-              ),
-              file.name
-            );
-
-            if (!videoResult.cid || videoResult.cid.trim() === '') {
-              throw new Error('Video upload failed: No CID returned from server');
-            }
-
-            cid = videoResult.cid;
-            backendVideoType = videoResult.mediaType || MEDIA_TYPES.VIDEO;
-            backendVideoSize = videoResult.size;
-            backendVideoAspectRatio = videoResult.aspectRatio;
-            uploadProgress.set(file, 100);
-          } catch (error) {
-            if (error instanceof VideoFileReadError) throw error;
-            // tus-server is optional. Its upload or conversion failure must not
-            // prevent publishing the original video through the release app.
-            console.warn('[CLIENT-VIDEO-UPLOAD] tus-server failed; uploading original video through IPFS:', error);
-          }
-        }
-
-        if (!cid) {
-          uploadProgress.set(file, 0);
-          cid = await retryUpload(() => uploadFileFromFile(file, uploadAuthor), file.name);
-        }
-        
-        // Store backend-selected metadata for the attachment object.
-        (file as any).__backendVideoType = backendVideoType;
-        (file as any).__backendVideoSize = backendVideoSize;
-        (file as any).__backendVideoAspectRatio = backendVideoAspectRatio;
-        
-      } else {
-        // Handle other file types with new upload_ipfs API (matches iOS)
-        cid = await retryUpload(
-          () => uploadFileFromFile(processedFile, uploadAuthor),
-          file.name
-        );
-      }
-
-      const aspectRatio = isVideoType(fileType) ? ((file as any).__backendVideoAspectRatio ?? await getVideoAspectRatio(file)) :
-                         isImageType(fileType) ? await getImageAspectRatio(file) : null;
-
-      const fi = {
-        mid: cid,
-        type: isVideoType(fileType) ? ((file as any).__backendVideoType || MEDIA_TYPES.VIDEO) : fileType,
-        size: isVideoType(fileType) ? ((file as any).__backendVideoSize ?? processedFile.size) : processedFile.size,
-        fileName: file.name,
-        timestamp: file.lastModified,
-        aspectRatio: aspectRatio
-      } as MimeiFileType;
-
+      const deadline = postEnd === undefined ? undefined : new UploadDeadline(attachmentTimeoutMs(file.size), postEnd)
+      const upload = () => uploadOneFile(file, uploadAuthor, deadline)
+      const fi = await (deadline ? deadline.run(upload) : upload())
       completedAttachments.set(file, fi);
       results.push({ status: 'fulfilled', value: fi });
 
     } catch (error) {
+      if (error instanceof UploadTimeoutError) throw error
       console.error(`Error uploading file ${file.name}:`, error);
       if (error instanceof VideoFileReadError) {
         results.push({ status: 'rejected', reason: error });
@@ -384,6 +299,105 @@ async function uploadAttachedFiles(
   }
 
   return results;
+}
+
+async function uploadOneFile(file: File, uploadAuthor: User, deadline?: UploadDeadline): Promise<MimeiFileType> {
+  // Assign initial progress value
+  uploadProgress.set(file, 0);
+
+  const fileType = getMediaType(file.type, file.name);
+  let processedFile = file;
+  let cid: string = '';
+
+  if (isImageType(fileType)) {
+    cid = await retryUpload(() => uploadFileFromFile(file, uploadAuthor, deadline), file.name, deadline);
+
+  } else if (isVideoType(fileType)) {
+    uploadProgress.set(file, 5); // Show initial progress
+    let backendVideoType: string = MEDIA_TYPES.VIDEO;
+    let backendVideoSize: number | undefined;
+    let backendVideoAspectRatio: number | undefined;
+
+    if (uploadAuthor.cloudDrivePort) {
+      try {
+        const cloudDrivePort = String(uploadAuthor.cloudDrivePort);
+        const rawWritableHost = uploadAuthor.writableHostIp || await tweetStore.resolveWritableHostIp(uploadAuthor);
+        // Replace only the service port, preserving bracketed IPv6 hosts.
+        const uploadUrl = new URL(`http://${rawWritableHost}`);
+        uploadUrl.port = cloudDrivePort;
+        const baseUrl = uploadUrl.origin;
+
+        console.log(`[CLIENT-VIDEO-UPLOAD] editorRoute file="${file.name}" size=${(file.size / (1024 * 1024)).toFixed(2)}MB baseUrl=${baseUrl} cloudDrivePort=${cloudDrivePort} noResample=${noResample.value} progressive=${progressiveVideo.value}`);
+
+        deadline?.remaining();
+        const serviceAvailable = await checkServiceAvailability(baseUrl, deadline?.signal);
+        if (!serviceAvailable) {
+          throw new Error(`Backend service at ${baseUrl} is not available (health check failed)`);
+        }
+
+        console.log(`[CLIENT-VIDEO-UPLOAD] backend service available at ${baseUrl}; starting resumable video upload`);
+
+        const videoResult = await retryUpload(
+          () => uploadVideo(
+            file,
+            baseUrl,
+            cloudDrivePort,
+            (progress) => { uploadProgress.set(file, progress); },
+            noResample.value,
+            progressiveVideo.value,
+            uploadAuthor.username,
+            deadline
+          ),
+          file.name, deadline
+        );
+
+        if (!videoResult.cid || videoResult.cid.trim() === '') {
+          throw new Error('Video upload failed: No CID returned from server');
+        }
+
+        cid = videoResult.cid;
+        backendVideoType = videoResult.mediaType || MEDIA_TYPES.VIDEO;
+        backendVideoSize = videoResult.size;
+        backendVideoAspectRatio = videoResult.aspectRatio;
+        uploadProgress.set(file, 100);
+      } catch (error) {
+        deadline?.remaining();
+        if (error instanceof VideoFileReadError) throw error;
+        // tus-server is optional. Its upload or conversion failure must not
+        // prevent publishing the original video through the release app.
+        console.warn('[CLIENT-VIDEO-UPLOAD] tus-server failed; uploading original video through IPFS:', error);
+      }
+    }
+
+    if (!cid) {
+      uploadProgress.set(file, 0);
+      cid = await retryUpload(() => uploadFileFromFile(file, uploadAuthor, deadline), file.name, deadline);
+    }
+
+    // Store backend-selected metadata for the attachment object.
+    (file as any).__backendVideoType = backendVideoType;
+    (file as any).__backendVideoSize = backendVideoSize;
+    (file as any).__backendVideoAspectRatio = backendVideoAspectRatio;
+
+  } else {
+    // Handle other file types with new upload_ipfs API (matches iOS)
+    cid = await retryUpload(
+      () => uploadFileFromFile(processedFile, uploadAuthor, deadline),
+      file.name, deadline
+    );
+  }
+
+  const aspectRatio = isVideoType(fileType) ? ((file as any).__backendVideoAspectRatio ?? await getVideoAspectRatio(file)) :
+                     isImageType(fileType) ? await getImageAspectRatio(file) : null;
+
+  return {
+    mid: cid,
+    type: isVideoType(fileType) ? ((file as any).__backendVideoType || MEDIA_TYPES.VIDEO) : fileType,
+    size: isVideoType(fileType) ? ((file as any).__backendVideoSize ?? processedFile.size) : processedFile.size,
+    fileName: file.name,
+    timestamp: file.lastModified,
+    aspectRatio: aspectRatio
+  } as MimeiFileType;
 }
 
 async function onSubmit() {
@@ -412,9 +426,10 @@ async function onSubmit() {
       && loginUser.username !== 'admin') {
       throw new Error(t('errors.editUnauthorized'))
     }
+    const postEnd = props.editTweet || tweetId.value ? undefined : postDeadline(filesUpload.value)
     const uploadAuthor = await resolveEditAuthor()
     if (filesUpload.value.length > 0) {
-      const failed = (await uploadAttachedFiles(filesUpload.value, uploadAuthor))
+      const failed = (await uploadAttachedFiles(filesUpload.value, uploadAuthor, postEnd))
         .find(result => result.status === 'rejected')
       if (failed?.reason instanceof VideoFileReadError) {
         submitError.value = t('editor.videoFileReadFailed', { name: failed.reason.fileName })
@@ -488,7 +503,7 @@ async function onSubmit() {
     }
 
     const targetTweetId = tweetId.value as MimeiId
-    const result = await tweetStore.uploadTweet(tweet, targetTweetId, embeddedTweet.value ?? undefined)
+    const result = await tweetStore.uploadTweet(tweet, targetTweetId, embeddedTweet.value ?? undefined, postEnd)
     if (!result) {
       throw new Error(t('errors.tweetNoResponse'))
     }
@@ -571,22 +586,26 @@ async function onSubmit() {
 async function uploadFileFromFile(
   file: File,
   uploadAuthor: User,
+  deadline?: UploadDeadline,
 ): Promise<string> {
   const cid = await tweetStore.uploadBlobToIpfs(
     uploadAuthor,
     file,
     (percent) => { uploadProgress.set(file, percent) },
     uploadAuthor.writableHostIp,
+    deadline,
   )
   uploadProgress.set(file, 100)
   return cid
 }
 
 // Check if the cloud drive service is available at the specified URL
-async function checkServiceAvailability(baseUrl: string): Promise<boolean> {
+async function checkServiceAvailability(baseUrl: string, signal?: AbortSignal): Promise<boolean> {
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort);
+    const timeoutId = setTimeout(abort, 10000);
 
     const response = await fetch(`${baseUrl}/health`, {
       method: 'GET',
@@ -595,6 +614,7 @@ async function checkServiceAvailability(baseUrl: string): Promise<boolean> {
     }).catch(() => null);
 
     clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", abort);
 
     if (response?.ok) {
       const data = await response.json().catch(() => null);

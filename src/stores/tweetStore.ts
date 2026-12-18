@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { reactive } from 'vue';
 import { useLeitherStore } from './leitherStore';
 import { useAlertStore } from './alert.store';
+import { UploadDeadline, JSON_TIMEOUT_MS } from '@/utils/uploadDeadline'
 import { createPooledClient } from '@/utils/clientProxy';
 import { nodePool } from '@/utils/nodePool';
 import { attachmentReferenceId, normalizeMediaType, publicIpAddressBaseUrl, publicIPv4BaseUrl, shouldResyncUser, v4Only } from '@/lib';
@@ -4917,7 +4918,7 @@ export const useTweetStore = defineStore('tweetStore', {
          * @param tweetId if none, a new tweet is created, otherwise a comment added to the tweetId
          * @returns a mid of the uploaded object
          */
-        async uploadTweet(tweet: any, tweetId?: MimeiId, original?: Tweet) {
+        async uploadTweet(tweet: any, tweetId?: MimeiId, original?: Tweet, postEnd?: number) {
             if (!this.loginUser) throw new Error(i18n.global.t('errors.notLoggedIn'))
 
             // A submission's id names the object deterministically on the node,
@@ -4929,18 +4930,13 @@ export const useTweetStore = defineStore('tweetStore', {
                 ? tweet.clientRequestId
                 : crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
-            // Leither may be busy after video processing; allow 5 minutes per write.
-            const effectiveTimeout = 5 * 60 * 1000
-
+            // Only the new-post editor supplies a combined deadline. Keep
+            // comments and independent retweets on their existing timeout.
+            const effectiveTimeout = postEnd === undefined ? 5 * 60 * 1000 : JSON_TIMEOUT_MS
+            const deadline = new UploadDeadline(effectiveTimeout, postEnd)
             let ret: any
             try {
-                const timeoutPromise = new Promise((_, reject) => {
-                    setTimeout(() => reject(new Error(
-                        `Tweet upload timeout after ${effectiveTimeout / 60000} minutes. This may be due to extensive video processing on the backend.`
-                    )), effectiveTimeout)
-                })
-
-                const uploadPromise = (async () => {
+                ret = await deadline.run(async () => {
                     if (tweetId) {
                         const parentTweet = await this.getTweet(tweetId)
                         if (!parentTweet) throw new Error(i18n.global.t('errors.parentNotFound'))
@@ -4992,7 +4988,8 @@ export const useTweetStore = defineStore('tweetStore', {
                     }
                     const loginUser = this.loginUser!
                     const writableIp = await this.resolveWritableHostIp(loginUser)
-                    const writeClient = createPooledClient(writableIp, this.lapi.connectionPool)
+                    deadline.remaining()
+                    const writeClient = createPooledClient(writableIp, this.lapi.connectionPool, deadline)
                     const writeOriginalTimeout = writeClient.timeout
                     writeClient.timeout = effectiveTimeout
                     try {
@@ -5015,9 +5012,7 @@ export const useTweetStore = defineStore('tweetStore', {
                     } finally {
                         writeClient.timeout = writeOriginalTimeout
                     }
-                })()
-
-                ret = await Promise.race([uploadPromise, timeoutPromise])
+                })
             } catch (error) {
                 console.error(`Upload ${tweetId ? 'comment' : 'tweet'} failed:`, error)
                 throw error
@@ -5618,6 +5613,7 @@ export const useTweetStore = defineStore('tweetStore', {
             blob: Blob,
             onProgress?: (percent: number) => void,
             knownWritableIp?: string | null,
+            deadline?: UploadDeadline,
         ): Promise<string> {
             const chunkSize = 2 * 1024 * 1024 // 2MB chunks
             const uploadTimeout = 10 * 60 * 1000 // 10 min for large files
@@ -5643,11 +5639,12 @@ export const useTweetStore = defineStore('tweetStore', {
             let offset = 0
             let fsid: string | null = null
             for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+                deadline?.remaining()
                 const uploadIp = (attempt === 1 && knownWritableIp) || await this.resolveWritableHostIp(user)
                 console.log(`[uploadBlobToIpfs] Attempt ${attempt}/${maxAttempts} using IP:`, uploadIp)
+                deadline?.remaining()
                 const client = await this.lapi.connectionPool.getConnection(uploadIp)
                 const originalTimeout = client.timeout
-                client.timeout = uploadTimeout
                 let finalizing = false
                 try {
                     while (offset < blob.size) {
@@ -5655,22 +5652,27 @@ export const useTweetStore = defineStore('tweetStore', {
                         const chunk = new Uint8Array(await blob.slice(offset, end).arrayBuffer())
                         const request: any = { aid: this.appId, ver: 'last', version: 'v2', offset }
                         if (fsid) request.fsid = fsid
+                        client.timeout = deadline ? Math.min(240_000, deadline.remaining()) : uploadTimeout
                         fsid = parseFsid(await client.RunMApp('upload_ipfs', request, [chunk]))
+                        deadline?.remaining()
                         offset = end
                         onProgress?.(Math.max(1, Math.round((offset / blob.size) * 100)))
                     }
                     if (!fsid) throw new Error('upload_ipfs returned no fsid')
 
+                    client.timeout = deadline?.remaining() ?? uploadTimeout
                     finalizing = true
                     const finalResponse = await client.RunMApp('upload_ipfs', {
                         aid: this.appId, ver: 'last', version: 'v2',
                         offset, fsid, finished: 'true',
                     })
+                    deadline?.remaining()
                     if (finalResponse && typeof finalResponse === 'object' && finalResponse.cid) {
                         return finalResponse.cid
                     }
                     return parseFsid(finalResponse)
                 } catch (error) {
+                    deadline?.remaining()
                     lastError = error
                     console.error(`[uploadBlobToIpfs] Attempt ${attempt}/${maxAttempts} failed:`, error)
                     // Any failure drops the route, so a later retry or the next file
@@ -5758,90 +5760,63 @@ export const useTweetStore = defineStore('tweetStore', {
             }
             const { mid: registeredMid, user: registeredBlob } = parseRegisterSuccessUser(ret)
             if (registeredMid) {
-                // The new account writes with the session just opened for it, and
-                // the auto-follow below re-uses it.
+                // This node just created the account. Re-discovery may race
+                // publication or switch addresses and lose the issued session.
+                routeEntry(registeredMid).writable = registrationAddress
                 rememberSession(registeredMid, registrationAddress, session.Sid)
                 storeCredential(registeredMid, username, password)
-                void this._autoFollowDefaultUsersAfterRegister(
-                    registeredMid,
-                    registeredBlob,
-                )
+                try {
+                    await this._autoFollowDefaultUsersAfterRegister(registeredBlob, registrationAddress, session.Sid)
+                    // A local cache write must not prevent the server-side follow.
+                    const seeded = { ...registeredBlob }
+                    delete seeded.password
+                    setStoredUser(registeredMid, seeded)
+                } catch (error) {
+                    // The account is already committed. Re-submitting would claim the same name.
+                    console.warn('[register] Could not finish account setup', error)
+                }
             } else {
                 console.warn("[register] No user.mid in registration response; skipping default followings auto-follow")
             }
             return true
         },
 
-        /**
-         * After successful registration, follow `VITE_DEFAULT_FOLLOWINGS` as the new account (same list
-         * as iOS `Gadget.getAlphaIds()` after register).
-         */
-        _autoFollowDefaultUsersAfterRegister(
-            registeredUserId: MimeiId,
-            registeredUserBlob?: any,
-        ) {
-            void (async () => {
-                const ids = defaultFollowingIdsFromEnv()
-                if (ids.length === 0) return
+        async _autoFollowDefaultUsersAfterRegister(user: User, root: string, usersid: string) {
+            const rootId = user.hostIds?.[0]
+            if (!rootId) throw new Error("Registration response has no root host ID")
+            const client = createPooledClient(root, this.lapi.connectionPool)
+            client.timeout = TOGGLE_MUTATION_TIMEOUT_MS
+            const targets = new Set<string>()
+            try {
+                const admin = await client.RunMApp("get_userid", {
+                    aid: this.appId, ver: "last", username: "admin",
+                })
+                if (typeof admin !== "string" || !admin) throw new Error("No ID returned for @admin")
+                targets.add(admin)
+            } catch (error) {
+                console.warn("[register:autoFollow] Could not resolve @admin", error)
+            }
+            for (const id of defaultFollowingIdsFromEnv()) targets.add(id)
+            targets.delete(user.mid)
 
-                if (
-                    !registeredUserBlob ||
-                    typeof registeredUserBlob !== 'object' ||
-                    registeredUserBlob.mid !== registeredUserId ||
-                    !Array.isArray(registeredUserBlob.hostIds) ||
-                    !registeredUserBlob.hostIds[0]
-                ) {
-                    console.warn("[register:autoFollow] Registration response has no authoritative hostIds[0]; cannot auto-follow")
-                    return
-                }
-
-                let writableIp: string
+            // The follower's root resolves each target's host and updates the peer.
+            for (const followingId of targets) {
                 try {
-                    writableIp = await this.resolveWritableHostIp(registeredUserBlob as User)
-                } catch (error) {
-                    console.warn("[register:autoFollow] Could not resolve registered user's hostIds[0]; cannot auto-follow", error)
-                    return
-                }
-
-                const seeded = { ...registeredUserBlob, mid: registeredUserId }
-                delete (seeded as any).password
-                delete (seeded as any).client
-                setStoredUser(registeredUserId, seeded)
-
-                const followerClient = createPooledClient(writableIp, this.lapi.connectionPool)
-                followerClient.timeout = TOGGLE_MUTATION_TIMEOUT_MS
-
-                for (const followingId of ids) {
-                    try {
-                        const target = await this.getUser(followingId)
-                        if (!target) {
-                            console.warn(`[register:autoFollow] User not found, skip: ${followingId}`)
-                            continue
-                        }
-                        const targetHostId = target.hostIds?.[0]
-                        if (!targetHostId) {
-                            console.warn(`[register:autoFollow] User has no root host, skip: ${followingId}`)
-                            continue
-                        }
-                        const toggled = await this.runWrite(followerClient, writableIp, "toggle_following", {
-                            aid: this.appId,
-                            ver: "last",
-                            version: "v2",
-                            followingid: followingId,
-                            followingid_hostid: targetHostId,
-                            isfollowing: rpcBool(true),
-                            userid: registeredUserId,
-                            userid_hostid: registeredUserBlob?.hostIds?.[0],
-                        })
-                        const isFollowing = parseToggleFollowedV2Result(toggled)
-                        if (isFollowing !== true) {
-                            console.warn(`[register:autoFollow] Unexpected toggle result for ${followingId}`, toggled)
-                        }
-                    } catch (e) {
-                        console.warn(`[register:autoFollow] Failed for ${followingId}`, e)
+                    const reply = await this.runWrite(client, root, "toggle_following", {
+                        aid: this.appId, ver: "last", version: "v2",
+                        usersid,
+                        followingid: followingId,
+                        isfollowing: rpcBool(true),
+                        userid: user.mid,
+                        userid_hostid: rootId,
+                    })
+                    if (!parseToggleFollowedV2Result(reply)) {
+                        console.warn('[register:autoFollow] Follow not confirmed for', followingId)
                     }
+                } catch (error) {
+                    console.warn('[register:autoFollow] Failed to follow', followingId, error)
                 }
-            })()
+            }
         },
 
         /**
