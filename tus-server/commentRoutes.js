@@ -26,6 +26,24 @@ const MEDIA_TRIGGERS = {
   pic1: 'pic1.png',
 };
 
+// X dropped most data-testid hooks on the current web UI. Keep the old
+// selectors as fallbacks and prefer the labels the live page actually uses.
+const TWEET_ARTICLE_SELECTOR = 'article[data-testid="tweet"], article';
+const REPLY_BOX_SELECTOR = [
+  'textarea[placeholder="Post your reply"]',
+  'textarea[aria-label="Post your reply"]',
+  'textarea[placeholder="Tweet your reply"]',
+  'textarea[placeholder="发布你的回复"]',
+  '[data-testid="tweetTextarea_0"]',
+].join(', ');
+const FILE_INPUT_SELECTOR = 'input[data-testid="fileInput"], input[type="file"]';
+const MEDIA_READY_SELECTOR = [
+  '[aria-label="Attached media"]',
+  '[aria-label^="Remove "]',
+  '[aria-label="Remove media"]',
+  '[data-testid="removeMedia"]',
+].join(', ');
+
 /**
  * If the comment text matches a media trigger and the backing file exists
  * next to this script, return its absolute path. Otherwise null.
@@ -186,8 +204,12 @@ async function postCommentWithPlaywright({ tweet_id, text, mediaPath }) {
     // Chromium's HTTP/2 connections to x.com / abs.twimg.com stall on the
     // minipc, so the app's JS bundles never finish loading and the page hangs
     // on the splash screen. Falling back to HTTP/1.1 loads it in ~5s.
+    // Default Playwright headless uses chrome-headless-shell, which x.com now
+    // answers with HTTP 403 and an empty document. channel:'chromium' launches
+    // the full Chrome new-headless mode instead.
     browser = await chromium.launch({
       headless: true,
+      channel: 'chromium',
       args: ['--disable-http2'],
     });
     const context = await browser.newContext({
@@ -201,12 +223,26 @@ async function postCommentWithPlaywright({ tweet_id, text, mediaPath }) {
 
     // Navigate to the tweet — use 'domcontentloaded' instead of 'networkidle'
     // because X keeps streaming requests and never truly goes idle.
-    await page.goto(tweetUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    let response;
+    try {
+      response = await page.goto(tweetUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    } catch (gotoErr) {
+      const screenshotPath = `/tmp/comment-fail-${tweet_id}.png`;
+      await page.screenshot({ path: screenshotPath, fullPage: false }).catch(() => {});
+      console.error(`[COMMENT] Tweet navigation failed; screenshot saved to ${screenshotPath}`);
+      throw gotoErr;
+    }
+    if (response && response.status() >= 400) {
+      const screenshotPath = `/tmp/comment-fail-${tweet_id}.png`;
+      await page.screenshot({ path: screenshotPath, fullPage: false }).catch(() => {});
+      console.error(`[COMMENT] Tweet page HTTP ${response.status()}; screenshot saved to ${screenshotPath}`);
+      throw new Error(`Tweet page returned HTTP ${response.status()}`);
+    }
 
     // Wait for the tweet article to confirm the page rendered (not a login wall)
     // Over HTTP/1.1 (see --disable-http2 above) the tweet takes 12-26s to render.
     try {
-      await page.locator('article[data-testid="tweet"]').first().waitFor({ state: 'visible', timeout: 45000 });
+      await page.locator(TWEET_ARTICLE_SELECTOR).first().waitFor({ state: 'visible', timeout: 45000 });
     } catch (articleErr) {
       // Capture a screenshot to help diagnose what rendered instead
       const screenshotPath = `/tmp/comment-fail-${tweet_id}.png`;
@@ -225,7 +261,7 @@ async function postCommentWithPlaywright({ tweet_id, text, mediaPath }) {
     // wait for it rather than sampling once: a single isVisible() check that
     // misses it falls into the reply-icon branch below, which opens a modal
     // whose full-screen mask then blocks the click on the textarea.
-    let replyBox = page.locator('[data-testid="tweetTextarea_0"]');
+    let replyBox = page.locator(REPLY_BOX_SELECTOR);
     const isVisible = await replyBox
       .first()
       .waitFor({ state: 'visible', timeout: 15000 })
@@ -235,27 +271,38 @@ async function postCommentWithPlaywright({ tweet_id, text, mediaPath }) {
     if (!isVisible) {
       // Try clicking the reply icon on the tweet to open the composer
       const replyAction = page.locator('[data-testid="reply"]').first();
-      await replyAction.waitFor({ state: 'visible', timeout: 20000 });
-      await replyAction.click();
+      const replyActionVisible = await replyAction
+        .waitFor({ state: 'visible', timeout: 5000 })
+        .then(() => true)
+        .catch(() => false);
+      if (replyActionVisible) {
+        await replyAction.click();
+      } else {
+        await page
+          .locator('article')
+          .first()
+          .getByRole('button', { name: /Reply$/ })
+          .click();
+      }
       // Re-acquire the locator after the click
-      replyBox = page.locator('[data-testid="tweetTextarea_0"]');
-      await replyBox.waitFor({ state: 'visible', timeout: 15000 });
+      replyBox = page.locator(REPLY_BOX_SELECTOR);
+      await replyBox.first().waitFor({ state: 'visible', timeout: 15000 });
     } else {
       // Scroll into view in case it is off-screen
-      await replyBox.scrollIntoViewIfNeeded();
+      await replyBox.first().scrollIntoViewIfNeeded();
     }
 
     // Click to focus the reply box
-    await replyBox.click();
+    await replyBox.first().click();
 
     if (mediaPath) {
       // Media trigger: attach the image instead of typing the trigger text.
-      const fileInput = page.locator('input[data-testid="fileInput"]');
+      const fileInput = page.locator(FILE_INPUT_SELECTOR).first();
       await fileInput.setInputFiles(mediaPath);
       // Wait for X to finish processing the upload (remove-media control
       // appears once the attachment preview is ready).
       await page
-        .locator('[aria-label="Remove media"], [data-testid="removeMedia"]')
+        .locator(MEDIA_READY_SELECTOR)
         .first()
         .waitFor({ state: 'visible', timeout: 30000 });
     } else {
@@ -266,8 +313,12 @@ async function postCommentWithPlaywright({ tweet_id, text, mediaPath }) {
     // Small pause to let X process the input
     await page.waitForTimeout(500);
 
-    // Click the Reply button — data-testid="tweetButtonInline" for inline reply
-    const replyButton = page.locator('[data-testid="tweetButtonInline"]');
+    // Click the Reply button. Current UI uses a plain "Reply" button; keep the
+    // old inline test id as a fallback. Playwright's click waits until enabled.
+    const replyButton = page
+      .locator('[data-testid="tweetButtonInline"]')
+      .or(page.getByRole('button', { name: /^(Reply|回复)$/ }))
+      .first();
     await replyButton.waitFor({ state: 'visible', timeout: 5000 });
     await replyButton.click();
 
